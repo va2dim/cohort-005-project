@@ -14,6 +14,7 @@ const eligibleFacts: RefundEligibilityFacts = {
   purchasedAt,
   amountPaid: 4900,
   hasPendingRefundRequest: false,
+  hasBeenRefundedForCourse: false,
   hasClaimedTeamSeat: false,
   watchedSeconds: 0,
   completedLessonCount: 0,
@@ -50,6 +51,20 @@ describe("assessRefundEligibility", () => {
         on(2026, 1, 2)
       )
     ).toMatchObject({ eligible: false, status: 409 });
+  });
+
+  it("refuses a purchase when the learner already had a Refund for this course", () => {
+    expect(
+      assessRefundEligibility(
+        { ...eligibleFacts, hasBeenRefundedForCourse: true },
+        on(2026, 1, 2)
+      )
+    ).toEqual({
+      eligible: false,
+      reason:
+        "You have already had a refund for this course, so this purchase cannot be refunded.",
+      status: 403,
+    });
   });
 
   it("refuses a team purchase once any seat is claimed", () => {
