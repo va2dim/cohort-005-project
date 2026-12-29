@@ -227,6 +227,19 @@ function hasClaimedTeamSeat(purchaseId: number) {
 }
 
 /**
+ * The learner's watch and completion figures for a course: what the refund
+ * limits are measured against, and what an Admin sees when resolving.
+ */
+export function getCourseProgressFigures(userId: number, courseId: number) {
+  const lessonIds = getLessonIdsForCourse(courseId);
+  return {
+    watchedSeconds: getWatchedSeconds(userId, lessonIds),
+    completedLessonCount: getCompletedLessonCount(userId, lessonIds),
+    lessonCount: lessonIds.length,
+  };
+}
+
+/**
  * Whether the learner's latest purchase of a course is Eligible for a Refund
  * Request, and if so its Refundable Amount.
  */
@@ -244,17 +257,13 @@ export function getRefundEligibility(
     };
   }
 
-  const lessonIds = getLessonIdsForCourse(courseId);
-
   const eligibility = assessRefundEligibility({
     purchasedAt: purchase.createdAt,
     amountPaid: purchase.amountPaid,
     hasPendingRefundRequest: getPendingRefundRequest(purchase.id) !== undefined,
     hasBeenRefundedForCourse: hasBeenRefundedForCourse(userId, courseId),
     hasClaimedTeamSeat: hasClaimedTeamSeat(purchase.id),
-    watchedSeconds: getWatchedSeconds(userId, lessonIds),
-    completedLessonCount: getCompletedLessonCount(userId, lessonIds),
-    lessonCount: lessonIds.length,
+    ...getCourseProgressFigures(userId, courseId),
   });
 
   if (!eligibility.eligible) return eligibility;
