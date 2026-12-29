@@ -1,10 +1,19 @@
 import { data } from "react-router";
 import { eq, and } from "drizzle-orm";
 import { db } from "~/db";
-import { UserRole, users, courses, enrollments, purchases } from "~/db/schema";
+import {
+  UserRole,
+  users,
+  courses,
+  enrollments,
+  purchases,
+  refundRequests,
+  RefundRequestStatus,
+} from "~/db/schema";
 import { getCurrentUserId } from "~/lib/session";
 import { resolveCountry } from "~/lib/country.server";
 import { checkPppAccess } from "~/lib/ppp";
+import { getSupportEmail } from "~/lib/support.server";
 
 function getUserById(id: number) {
   return db.select().from(users).where(eq(users.id, id)).get();
@@ -36,6 +45,28 @@ function findPurchase(userId: number, courseId: number) {
     .get();
 }
 
+function hasPendingRefundRequest(userId: number, courseId: number) {
+  return !!db
+    .select({ id: refundRequests.id })
+    .from(refundRequests)
+    .innerJoin(purchases, eq(purchases.id, refundRequests.purchaseId))
+    .where(
+      and(
+        eq(purchases.userId, userId),
+        eq(purchases.courseId, courseId),
+        eq(refundRequests.status, RefundRequestStatus.Pending)
+      )
+    )
+    .get();
+}
+
+/**
+ * What a learner sees while their Refund Request is pending (ADR 0001).
+ */
+export function refundPausedMessage() {
+  return `Your refund request is being reviewed — access is paused until it's resolved. Questions? Email ${getSupportEmail()}.`;
+}
+
 // ─── Access Resolution ───
 // One place that answers "who is this, and what may they do with this course?".
 //
@@ -58,8 +89,14 @@ export type Access = {
   pppBlockedCountry: string | null;
   pppPurchaseCountry: string | null;
   /**
+   * A Refund Request on their purchase is waiting for an Admin. Access is
+   * frozen until it is resolved (ADR 0001); a decline gives it back.
+   */
+  refundPending: boolean;
+  /**
    * May they read the course's content (lesson bodies, comments)?
-   * Staff always can. Students need an enrollment that isn't PPP-blocked.
+   * Staff always can. Students need an enrollment that isn't PPP-blocked and
+   * has no pending Refund Request.
    */
   canViewContent: boolean;
 };
@@ -74,6 +111,7 @@ const SIGNED_OUT: Access = {
   pppBlocked: false,
   pppBlockedCountry: null,
   pppPurchaseCountry: null,
+  refundPending: false,
   canViewContent: false,
 };
 
@@ -111,6 +149,9 @@ export async function getAccess(
     );
   }
 
+  const refundPending =
+    enrolled && !isStaff && hasPendingRefundRequest(userId, courseId);
+
   return {
     userId,
     user,
@@ -121,7 +162,8 @@ export async function getAccess(
     pppBlocked: ppp.blocked,
     pppBlockedCountry: ppp.blockedCountry,
     pppPurchaseCountry: ppp.purchaseCountry,
-    canViewContent: isStaff || (enrolled && !ppp.blocked),
+    refundPending,
+    canViewContent: isStaff || (enrolled && !ppp.blocked && !refundPending),
   };
 }
 
@@ -148,6 +190,10 @@ export async function requireContentAccess(
 
   if (!access.userId) {
     throw data("Select a user from the DevUI panel.", { status: 401 });
+  }
+
+  if (access.refundPending) {
+    throw data(refundPausedMessage(), { status: 403 });
   }
 
   if (!access.canViewContent) {

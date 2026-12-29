@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { z } from "zod";
 import type { Route } from "./+types/courses.$slug";
 import { getCurrentUserId } from "~/lib/session";
-import { getAccess } from "~/lib/access.server";
+import { getAccess, refundPausedMessage } from "~/lib/access.server";
 import { getRefundEligibility } from "~/lib/refunds.server";
 import { getCourseRatingSummary } from "~/lib/course-ratings.server";
 import { db } from "~/db";
@@ -46,10 +46,7 @@ import { data, isRouteErrorResponse } from "react-router";
 import { formatDuration, formatPrice } from "~/lib/utils";
 import { renderMarkdown } from "~/lib/markdown.server";
 import { resolveCountry } from "~/lib/country.server";
-import {
-  calculatePppPrice,
-  getCountryTierInfo,
-} from "~/lib/ppp";
+import { calculatePppPrice, getCountryTierInfo } from "~/lib/ppp";
 import { parseFormData } from "~/lib/validation";
 import { MAX_RATING, MIN_RATING } from "~/lib/ratings";
 import { StarRating, StarRatingInput } from "~/components/star-rating";
@@ -354,10 +351,11 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   }
 
   const lessonCount = getLessonCountForCourse(course.id);
-  const { userId: currentUserId, enrolled } = await getAccess(
-    request,
-    course.id
-  );
+  const {
+    userId: currentUserId,
+    enrolled,
+    refundPending,
+  } = await getAccess(request, course.id);
 
   let progress = 0;
   let lessonProgressMap: Record<number, string> = {};
@@ -418,6 +416,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     ratingSummary,
     userRating,
     refundEligibility,
+    refundPausedMessage: refundPending ? refundPausedMessage() : null,
   };
 }
 
@@ -519,6 +518,7 @@ export default function CourseDetail({ loaderData }: Route.ComponentProps) {
     ratingSummary,
     userRating,
     refundEligibility,
+    refundPausedMessage,
   } = loaderData;
   const isInstructor = currentUserId === course.instructorId;
   const [searchParams, setSearchParams] = useSearchParams();
@@ -730,7 +730,15 @@ export default function CourseDetail({ loaderData }: Route.ComponentProps) {
                       style={{ width: `${progress}%` }}
                     />
                   </div>
-                  {course.modules.length > 0 &&
+                  {refundPausedMessage ? (
+                    <p
+                      role="status"
+                      className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100"
+                    >
+                      {refundPausedMessage}
+                    </p>
+                  ) : (
+                    course.modules.length > 0 &&
                     (() => {
                       const targetLessonId =
                         nextLessonId ?? course.modules[0].lessons[0]?.id;
@@ -746,7 +754,8 @@ export default function CourseDetail({ loaderData }: Route.ComponentProps) {
                           </Button>
                         </Link>
                       ) : null;
-                    })()}
+                    })()
+                  )}
                   <Link to={teamPurchaseLink}>
                     <Button variant="outline" className="w-full">
                       <Users className="mr-2 size-4" />

@@ -4,7 +4,9 @@ import type { Route } from "./+types/api.video-tracking";
 import { getCurrentUserId } from "~/lib/session";
 import { parseJsonBody } from "~/lib/validation";
 import { db } from "~/db";
-import { videoWatchEvents } from "~/db/schema";
+import { lessons, modules, videoWatchEvents } from "~/db/schema";
+import { eq } from "drizzle-orm";
+import { requireContentAccess } from "~/lib/access.server";
 
 const videoTrackingSchema = z.object({
   lessonId: z.number(),
@@ -26,8 +28,22 @@ export async function action({ request }: Route.ActionArgs) {
 
   const { lessonId, eventType, positionSeconds } = parsed.data;
 
-  db
-    .insert(videoWatchEvents)
+  const lesson = db
+    .select({ courseId: modules.courseId })
+    .from(lessons)
+    .innerJoin(modules, eq(modules.id, lessons.moduleId))
+    .where(eq(lessons.id, lessonId))
+    .get();
+
+  if (!lesson) {
+    throw data("Lesson not found", { status: 404 });
+  }
+
+  // Watching only counts for people who may use the course — not while a
+  // Refund Request is pending, nor after the enrollment has gone.
+  await requireContentAccess(request, lesson.courseId);
+
+  db.insert(videoWatchEvents)
     .values({
       userId: currentUserId,
       lessonId,

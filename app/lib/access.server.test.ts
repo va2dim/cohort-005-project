@@ -11,7 +11,9 @@ vi.mock("~/db", () => ({
   },
 }));
 
-import { getAccess } from "./access.server";
+import { getAccess, requireContentAccess } from "./access.server";
+import { approveRefundRequest } from "./refund-resolutions.server";
+import { getSupportEmail } from "./support.server";
 
 function cookieFrom(setCookie: string) {
   return setCookie.split(";")[0] ?? "";
@@ -148,6 +150,97 @@ describe("getAccess", () => {
       );
 
       expect(access).toMatchObject({ pppBlocked: false, canViewContent: true });
+    });
+  });
+
+  describe("with a pending Refund Request", () => {
+    let refundRequestId: number;
+
+    beforeEach(() => {
+      enroll(base.user.id, base.course.id);
+      const purchase = testDb
+        .insert(schema.purchases)
+        .values({
+          userId: base.user.id,
+          courseId: base.course.id,
+          amountPaid: 4900,
+        })
+        .returning()
+        .get();
+      refundRequestId = testDb
+        .insert(schema.refundRequests)
+        .values({ purchaseId: purchase.id, reason: "Not what I expected." })
+        .returning()
+        .get().id;
+    });
+
+    it("pauses the learner's access to the content", async () => {
+      const access = await getAccess(
+        await requestAs(base.user.id),
+        base.course.id
+      );
+
+      expect(access).toMatchObject({
+        enrolled: true,
+        refundPending: true,
+        canViewContent: false,
+      });
+    });
+
+    it("refuses content actions with the paused message and support contact", async () => {
+      const error = await requireContentAccess(
+        await requestAs(base.user.id),
+        base.course.id
+      ).catch((e) => e);
+
+      expect(error.init.status).toBe(403);
+      expect(error.data).toContain("access is paused");
+      expect(error.data).toContain(getSupportEmail());
+    });
+
+    it("gives access back once the request is declined", async () => {
+      testDb
+        .update(schema.refundRequests)
+        .set({ status: schema.RefundRequestStatus.Declined })
+        .run();
+
+      const access = await getAccess(
+        await requestAs(base.user.id),
+        base.course.id
+      );
+
+      expect(access).toMatchObject({
+        enrolled: true,
+        refundPending: false,
+        canViewContent: true,
+      });
+    });
+
+    it("leaves no access once the request is approved", async () => {
+      approveRefundRequest(refundRequestId, base.instructor.id);
+
+      const access = await getAccess(
+        await requestAs(base.user.id),
+        base.course.id
+      );
+
+      expect(access).toMatchObject({
+        enrolled: false,
+        refundPending: false,
+        canViewContent: false,
+      });
+    });
+
+    it("does not affect the owning instructor", async () => {
+      const access = await getAccess(
+        await requestAs(base.instructor.id),
+        base.course.id
+      );
+
+      expect(access).toMatchObject({
+        refundPending: false,
+        canViewContent: true,
+      });
     });
   });
 });
