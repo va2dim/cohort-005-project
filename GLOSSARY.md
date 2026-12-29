@@ -15,7 +15,7 @@ The decision on a **Refund Request**: approved or declined.
 _Avoid_: Outcome, Refund Outcome
 
 **Refund**:
-The money returned to a learner after their **Refund Request** is approved. It also ends their access to the course, but their **Course Progress** is kept.
+The money returned to a learner after their **Refund Request** is approved. It also ends their access to the course, but their **Course Progress** is kept. For a team purchase, none of its seats can be claimed afterwards.
 _Avoid_: Chargeback, Reversal, Cancellation
 
 **Refund Window**:
