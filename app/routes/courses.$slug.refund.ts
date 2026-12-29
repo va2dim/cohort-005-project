@@ -13,6 +13,7 @@ import { eq } from "drizzle-orm";
 import { parseFormData, parseParams } from "~/lib/validation";
 import { getRefundEligibility } from "~/lib/refunds.server";
 import { formatPrice } from "~/lib/utils";
+import { getSupportEmail } from "~/lib/support.server";
 
 const refundParamsSchema = z.object({
   slug: z.string().min(1),
@@ -50,6 +51,9 @@ function buildRefundRequestEmail(input: {
       `If it is approved, we will refund ${formatPrice(input.refundableAmount)}, the amount you paid.`,
       "",
       "Our team reviews every refund request by hand. You do not need to do anything else — we will email you again when it is done.",
+      "Your access to the course is paused until then.",
+      "",
+      `Questions? Email ${getSupportEmail()}.`,
       "",
       "— The Cadence team",
     ].join("\n"),
