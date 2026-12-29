@@ -12,8 +12,8 @@ import {
 import { eq } from "drizzle-orm";
 import { parseFormData, parseParams } from "~/lib/validation";
 import { getRefundEligibility } from "~/lib/refunds.server";
-import { formatPrice } from "~/lib/utils";
-import { getSupportEmail } from "~/lib/support.server";
+import { logEmail } from "~/lib/email.server";
+import { buildRefundRequestEmail } from "~/lib/refund-messages.server";
 
 const refundParamsSchema = z.object({
   slug: z.string().min(1),
@@ -29,35 +29,6 @@ const refundRequestSchema = z.object({
 
 function getCourseBySlug(slug: string) {
   return db.select().from(courses).where(eq(courses.slug, slug)).get();
-}
-
-/**
- * The confirmation the learner gets in their inbox. There is no mail
- * transport wired up yet, so the built message goes to the server log.
- */
-function buildRefundRequestEmail(input: {
-  learnerName: string;
-  learnerEmail: string;
-  courseTitle: string;
-  refundableAmount: number;
-}) {
-  return {
-    to: input.learnerEmail,
-    subject: `Refund requested — ${input.courseTitle}`,
-    body: [
-      `Hi ${input.learnerName},`,
-      "",
-      `We have your refund request for "${input.courseTitle}".`,
-      `If it is approved, we will refund ${formatPrice(input.refundableAmount)}, the amount you paid.`,
-      "",
-      "Our team reviews every refund request by hand. You do not need to do anything else — we will email you again when it is done.",
-      "Your access to the course is paused until then.",
-      "",
-      `Questions? Email ${getSupportEmail()}.`,
-      "",
-      "— The Cadence team",
-    ].join("\n"),
-  };
 }
 
 export async function action({ params, request }: Route.ActionArgs) {
@@ -105,14 +76,13 @@ export async function action({ params, request }: Route.ActionArgs) {
     })
     .run();
 
-  const email = buildRefundRequestEmail({
-    learnerName: learner.name,
-    learnerEmail: learner.email,
-    courseTitle: course.title,
-    refundableAmount: eligibility.refundableAmount,
-  });
-
-  console.log(`[email] to=${email.to} subject=${email.subject}\n${email.body}`);
+  logEmail(
+    buildRefundRequestEmail({
+      learner,
+      course,
+      refundableAmount: eligibility.refundableAmount,
+    })
+  );
 
   return redirect("/settings");
 }

@@ -5,7 +5,7 @@ import { UserRole, users, courses, enrollments, purchases } from "~/db/schema";
 import { getCurrentUserId } from "~/lib/session";
 import { resolveCountry } from "~/lib/country.server";
 import { checkPppAccess } from "~/lib/ppp";
-import { getSupportEmail } from "~/lib/support.server";
+import { refundRequestPendingMessage } from "~/lib/refund-messages.server";
 import { hasPendingRefundRequest } from "~/lib/refunds.server";
 
 function getUserById(id: number) {
@@ -36,13 +36,6 @@ function findPurchase(userId: number, courseId: number) {
     .from(purchases)
     .where(and(eq(purchases.userId, userId), eq(purchases.courseId, courseId)))
     .get();
-}
-
-/**
- * What a learner sees while their Refund Request is pending (ADR 0001).
- */
-export function refundRequestPendingMessage() {
-  return `Your refund request is being reviewed — access is paused until it's resolved. Questions? Email ${getSupportEmail()}.`;
 }
 
 // ─── Access Resolution ───

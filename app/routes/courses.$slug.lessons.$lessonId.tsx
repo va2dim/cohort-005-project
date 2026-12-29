@@ -3,11 +3,8 @@ import { Link, useFetcher, useNavigate } from "react-router";
 import { toast } from "sonner";
 import type { Route } from "./+types/courses.$slug.lessons.$lessonId";
 import { getCurrentUserId } from "~/lib/session";
-import {
-  getAccess,
-  refundRequestPendingMessage,
-  requireContentAccess,
-} from "~/lib/access.server";
+import { getAccess, requireContentAccess } from "~/lib/access.server";
+import { refundRequestPendingMessage } from "~/lib/refund-messages.server";
 import { renderComment } from "~/lib/comment-markdown.server";
 import {
   CommentThread,

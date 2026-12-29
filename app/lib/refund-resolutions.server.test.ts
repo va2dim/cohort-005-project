@@ -13,8 +13,6 @@ vi.mock("~/db", () => ({
 
 import {
   approveRefundRequest,
-  buildRefundApprovedEmail,
-  buildRefundDeclinedEmail,
   declineRefundRequest,
   listPendingRefundRequests,
 } from "./refund-resolutions.server";
@@ -258,46 +256,6 @@ describe("declineRefundRequest", () => {
       purchaseId: purchase.id,
     });
     vi.useRealTimers();
-  });
-});
-
-describe("buildRefundDeclinedEmail", () => {
-  it("gives the learner the Admin's note and the support contact", () => {
-    vi.stubEnv("SUPPORT_EMAIL", "help@cadence.example");
-
-    const email = buildRefundDeclinedEmail({
-      learnerName: "Sam",
-      learnerEmail: "sam@example.com",
-      courseTitle: "Test Course",
-      note: "Withdrawn at your request.",
-    });
-
-    expect(email.to).toBe("sam@example.com");
-    expect(email.subject).toBe("Refund request declined — Test Course");
-    expect(email.body).toContain("Withdrawn at your request.");
-    expect(email.body).toContain("help@cadence.example");
-
-    vi.unstubAllEnvs();
-  });
-});
-
-describe("buildRefundApprovedEmail", () => {
-  it("confirms the Refund to the learner and gives the support contact", () => {
-    vi.stubEnv("SUPPORT_EMAIL", "help@cadence.example");
-
-    const email = buildRefundApprovedEmail({
-      learnerName: "Sam",
-      learnerEmail: "sam@example.com",
-      courseTitle: "Test Course",
-      amountRefunded: 4900,
-    });
-
-    expect(email.to).toBe("sam@example.com");
-    expect(email.subject).toBe("Refund approved — Test Course");
-    expect(email.body).toContain("$49.00");
-    expect(email.body).toContain("help@cadence.example");
-
-    vi.unstubAllEnvs();
   });
 });
 
