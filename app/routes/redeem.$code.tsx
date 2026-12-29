@@ -33,9 +33,7 @@ type RedeemResult =
 
 async function redeemCoupon(
   request: Request,
-  code: string,
-  userId: number,
-  userCountry: string
+  code: string
 ): Promise<RedeemResult> {
   const coupon = getCouponByCode(code);
   if (!coupon) {
@@ -50,7 +48,10 @@ async function redeemCoupon(
     return { ok: false, error: SEAT_UNAVAILABLE };
   }
 
-  const { enrolled } = await getAccess(request, coupon.courseId);
+  const { userId, enrolled } = await getAccess(request, coupon.courseId);
+  if (!userId) {
+    throw data("You must be logged in.", { status: 401 });
+  }
   if (enrolled) {
     return { ok: false, error: "You are already enrolled in this course" };
   }
@@ -61,6 +62,7 @@ async function redeemCoupon(
     .where(eq(purchases.id, coupon.purchaseId))
     .get();
 
+  const userCountry = (await resolveCountry(request)) ?? "";
   if (purchase?.country && purchase.country !== userCountry) {
     return {
       ok: false,
@@ -168,13 +170,7 @@ export async function action({ params, request }: Route.ActionArgs) {
     throw data("Invalid action.", { status: 400 });
   }
 
-  const userCountry = await resolveCountry(request);
-  const result = await redeemCoupon(
-    request,
-    code,
-    currentUserId,
-    userCountry ?? ""
-  );
+  const result = await redeemCoupon(request, code);
 
   if (!result.ok) {
     return data({ error: result.error }, { status: 400 });
