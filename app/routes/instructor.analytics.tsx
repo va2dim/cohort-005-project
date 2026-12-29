@@ -33,6 +33,8 @@ import {
   modules,
   purchases,
   quizAttempts,
+  RefundRequestStatus,
+  refundRequests,
   quizzes,
   users,
 } from "~/db/schema";
@@ -217,8 +219,27 @@ function scopeOn(
   return conditions.length > 0 ? and(...conditions) : undefined;
 }
 
+/**
+ * The outer purchase has not been refunded. Money that went back to the
+ * learner is not revenue; a pending or declined Refund Request still is.
+ */
+function notRefunded() {
+  return notExists(
+    db
+      .select({ one: sql`1` })
+      .from(refundRequests)
+      .where(
+        and(
+          eq(refundRequests.purchaseId, purchases.id),
+          eq(refundRequests.status, RefundRequestStatus.Approved)
+        )
+      )
+  );
+}
+
+/** Purchases that count as revenue: in scope, in range, not refunded. */
 function purchaseScope(instructorId: number | null, range: AnalyticsRange) {
-  return scopeOn(purchases.createdAt, instructorId, range);
+  return and(scopeOn(purchases.createdAt, instructorId, range), notRefunded());
 }
 
 function sinceRange(dateColumn: SQLiteColumn, range: AnalyticsRange) {
@@ -263,7 +284,8 @@ function getStudentRevenue(
       and(
         inArray(purchases.userId, studentIds),
         notExists(mintedSeats),
-        ownedBy(instructorId)
+        ownedBy(instructorId),
+        notRefunded()
       )
     )
     .groupBy(purchases.userId)
@@ -287,7 +309,11 @@ function getStudentRevenue(
     .innerJoin(courses, eq(purchases.courseId, courses.id))
     .innerJoin(seatCounts, eq(seatCounts.purchaseId, coupons.purchaseId))
     .where(
-      and(inArray(coupons.redeemedByUserId, studentIds), ownedBy(instructorId))
+      and(
+        inArray(coupons.redeemedByUserId, studentIds),
+        ownedBy(instructorId),
+        notRefunded()
+      )
     )
     .groupBy(coupons.redeemedByUserId)
     .all();
@@ -743,7 +769,8 @@ function getCourseRevenueByCountry(
     .where(
       and(
         eq(purchases.courseId, courseId),
-        sinceRange(purchases.createdAt, range)
+        sinceRange(purchases.createdAt, range),
+        notRefunded()
       )
     )
     .groupBy(purchases.country)
