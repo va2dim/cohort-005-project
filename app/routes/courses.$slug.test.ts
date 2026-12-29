@@ -54,8 +54,8 @@ describe("course page", () => {
   it("shows the paused message with the support contact while a Refund Request is pending", async () => {
     const page = await load(base.user.id);
 
-    expect(page.refundPausedMessage).toContain("access is paused");
-    expect(page.refundPausedMessage).toContain(getSupportEmail());
+    expect(page.refundRequestPendingMessage).toContain("access is paused");
+    expect(page.refundRequestPendingMessage).toContain(getSupportEmail());
   });
 
   it("shows no paused message once the request is declined", async () => {
@@ -66,6 +66,6 @@ describe("course page", () => {
 
     const page = await load(base.user.id);
 
-    expect(page.refundPausedMessage).toBeNull();
+    expect(page.refundRequestPendingMessage).toBeNull();
   });
 });

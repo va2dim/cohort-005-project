@@ -63,7 +63,7 @@ function hasPendingRefundRequest(userId: number, courseId: number) {
 /**
  * What a learner sees while their Refund Request is pending (ADR 0001).
  */
-export function refundPausedMessage() {
+export function refundRequestPendingMessage() {
   return `Your refund request is being reviewed — access is paused until it's resolved. Questions? Email ${getSupportEmail()}.`;
 }
 
@@ -92,7 +92,7 @@ export type Access = {
    * A Refund Request on their purchase is waiting for an Admin. Access is
    * frozen until it is resolved (ADR 0001); a decline gives it back.
    */
-  refundPending: boolean;
+  refundRequestPending: boolean;
   /**
    * May they read the course's content (lesson bodies, comments)?
    * Staff always can. Students need an enrollment that isn't PPP-blocked and
@@ -111,7 +111,7 @@ const SIGNED_OUT: Access = {
   pppBlocked: false,
   pppBlockedCountry: null,
   pppPurchaseCountry: null,
-  refundPending: false,
+  refundRequestPending: false,
   canViewContent: false,
 };
 
@@ -149,7 +149,7 @@ export async function getAccess(
     );
   }
 
-  const refundPending =
+  const refundRequestPending =
     enrolled && !isStaff && hasPendingRefundRequest(userId, courseId);
 
   return {
@@ -162,8 +162,9 @@ export async function getAccess(
     pppBlocked: ppp.blocked,
     pppBlockedCountry: ppp.blockedCountry,
     pppPurchaseCountry: ppp.purchaseCountry,
-    refundPending,
-    canViewContent: isStaff || (enrolled && !ppp.blocked && !refundPending),
+    refundRequestPending,
+    canViewContent:
+      isStaff || (enrolled && !ppp.blocked && !refundRequestPending),
   };
 }
 
@@ -192,8 +193,8 @@ export async function requireContentAccess(
     throw data("Select a user from the DevUI panel.", { status: 401 });
   }
 
-  if (access.refundPending) {
-    throw data(refundPausedMessage(), { status: 403 });
+  if (access.refundRequestPending) {
+    throw data(refundRequestPendingMessage(), { status: 403 });
   }
 
   if (!access.canViewContent) {

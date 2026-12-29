@@ -1,5 +1,5 @@
 // The support contact: the one platform address learners are told to write
-// to — in the paused-access message and in every refund email. Configure it
+// to — in the frozen-access message and in every refund email. Configure it
 // with SUPPORT_EMAIL. Outside production it defaults to the seeded Admin
 // (scripts/seed.ts); in production a missing address is a configuration error.
 

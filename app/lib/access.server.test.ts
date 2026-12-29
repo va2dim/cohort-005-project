@@ -182,7 +182,7 @@ describe("getAccess", () => {
 
       expect(access).toMatchObject({
         enrolled: true,
-        refundPending: true,
+        refundRequestPending: true,
         canViewContent: false,
       });
     });
@@ -211,7 +211,7 @@ describe("getAccess", () => {
 
       expect(access).toMatchObject({
         enrolled: true,
-        refundPending: false,
+        refundRequestPending: false,
         canViewContent: true,
       });
     });
@@ -226,7 +226,7 @@ describe("getAccess", () => {
 
       expect(access).toMatchObject({
         enrolled: false,
-        refundPending: false,
+        refundRequestPending: false,
         canViewContent: false,
       });
     });
@@ -238,7 +238,7 @@ describe("getAccess", () => {
       );
 
       expect(access).toMatchObject({
-        refundPending: false,
+        refundRequestPending: false,
         canViewContent: true,
       });
     });

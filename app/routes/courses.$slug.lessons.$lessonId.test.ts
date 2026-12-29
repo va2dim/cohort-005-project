@@ -141,8 +141,8 @@ describe("lesson page while a Refund Request is pending", () => {
     const page = await load(base.user.id);
 
     expect(page.contentHtml).toBeNull();
-    expect(page.refundPausedMessage).toContain("access is paused");
-    expect(page.refundPausedMessage).toContain(getSupportEmail());
+    expect(page.refundRequestPendingMessage).toContain("access is paused");
+    expect(page.refundRequestPendingMessage).toContain(getSupportEmail());
   });
 
   it("refuses marking the lesson complete, with the paused message", async () => {
@@ -172,7 +172,7 @@ describe("lesson page while a Refund Request is pending", () => {
     const page = await load(base.instructor.id);
 
     expect(page.contentHtml).toContain("Secret lesson body");
-    expect(page.refundPausedMessage).toBeNull();
+    expect(page.refundRequestPendingMessage).toBeNull();
   });
 });
 
@@ -187,7 +187,7 @@ describe("lesson page once the Refund Request is declined", () => {
   it("shows the lesson again with progress intact", async () => {
     const page = await load(base.user.id);
 
-    expect(page.refundPausedMessage).toBeNull();
+    expect(page.refundRequestPendingMessage).toBeNull();
     expect(page.contentHtml).toContain("Secret lesson body");
     expect(page.lessonProgressMap).toEqual({
       [lessonId]: schema.LessonProgressStatus.InProgress,
