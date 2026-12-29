@@ -77,7 +77,11 @@ export async function action({ request }: Route.ActionArgs) {
 
   if (parsed.data.intent === "decline") {
     const { note } = parsed.data;
-    const declined = declineRefundRequest(parsed.data.refundRequestId, userId);
+    const declined = declineRefundRequest(
+      parsed.data.refundRequestId,
+      userId,
+      note
+    );
 
     logEmail(
       buildRefundDeclinedEmail({
@@ -216,6 +220,11 @@ function RefundRequestCard({
                   {resolutionLabel(earlier.status)}
                   {earlier.amountRefunded !== null &&
                     ` (${formatPrice(earlier.amountRefunded)} refunded)`}
+                  {earlier.declineNote && (
+                    <p className="whitespace-pre-wrap text-muted-foreground">
+                      Note: {earlier.declineNote}
+                    </p>
+                  )}
                 </li>
               ))}
             </ul>

@@ -204,11 +204,12 @@ describe("declineRefundRequest", () => {
       .run();
     const now = new Date(2026, 2, 1, 10, 0);
 
-    declineRefundRequest(request.id, admin.id, now);
+    declineRefundRequest(request.id, admin.id, "Withdrawn at your request.", now);
 
     expect(getRefundRequest(request.id)).toMatchObject({
       status: schema.RefundRequestStatus.Declined,
       amountRefunded: null,
+      declineNote: "Withdrawn at your request.",
       resolvedByUserId: admin.id,
       resolvedAt: now.toISOString(),
     });
@@ -223,7 +224,7 @@ describe("declineRefundRequest", () => {
       amountRefunded: 4900,
     });
 
-    expect(() => declineRefundRequest(request.id, admin.id)).toThrow(
+    expect(() => declineRefundRequest(request.id, admin.id, "Too late.")).toThrow(
       expect.objectContaining({
         init: expect.objectContaining({ status: 409 }),
       })
@@ -243,7 +244,7 @@ describe("declineRefundRequest", () => {
       false
     );
 
-    declineRefundRequest(request.id, admin.id);
+    declineRefundRequest(request.id, admin.id, "Withdrawn at your request.");
 
     expect(getRefundEligibility(base.user.id, base.course.id)).toMatchObject({
       eligible: true,
@@ -374,6 +375,7 @@ describe("listPendingRefundRequests", () => {
           requestedAt: "2025-06-01T10:00:00.000Z",
           status: schema.RefundRequestStatus.Approved,
           amountRefunded: 2900,
+          declineNote: null,
           resolvedAt: "2025-06-02T10:00:00.000Z",
         },
       ],
@@ -396,6 +398,26 @@ describe("listPendingRefundRequests", () => {
     expect(listed.id).toBe(pending.id);
     expect(listed.earlierRequests.map((request) => request.id)).toEqual([
       earlier.id,
+    ]);
+  });
+
+  it("shows the Admin's note on an earlier declined request", () => {
+    const declined = seedRefundRequest(seedPurchase(base.user.id).id, {
+      requestedAt: "2026-01-01T10:00:00.000Z",
+    });
+    declineRefundRequest(declined.id, admin.id, "Outside the limits.");
+    seedRefundRequest(seedPurchase(base.user.id).id, {
+      requestedAt: "2026-01-03T10:00:00.000Z",
+    });
+
+    const [listed] = listPendingRefundRequests();
+
+    expect(listed.earlierRequests).toEqual([
+      expect.objectContaining({
+        id: declined.id,
+        status: schema.RefundRequestStatus.Declined,
+        declineNote: "Outside the limits.",
+      }),
     ]);
   });
 });

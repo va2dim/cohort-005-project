@@ -88,6 +88,7 @@ function getEarlierRefundRequests(
       requestedAt: refundRequests.requestedAt,
       status: refundRequests.status,
       amountRefunded: refundRequests.amountRefunded,
+      declineNote: refundRequests.declineNote,
       resolvedAt: refundRequests.resolvedAt,
     })
     .from(refundRequests)
@@ -200,12 +201,14 @@ export function approveRefundRequest(
 export function declineRefundRequest(
   requestId: number,
   adminUserId: number,
+  note: string,
   now: Date = new Date()
 ) {
   return resolvePendingRefundRequest(requestId, (tx, request) => {
     tx.update(refundRequests)
       .set({
         status: RefundRequestStatus.Declined,
+        declineNote: note,
         resolvedByUserId: adminUserId,
         resolvedAt: now.toISOString(),
       })
