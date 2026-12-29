@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { z } from "zod";
 import type { Route } from "./+types/courses.$slug";
 import { getCurrentUserId } from "~/lib/session";
+import { getAccess } from "~/lib/access.server";
 import { getRefundEligibility } from "~/lib/refunds.server";
 import { getCourseRatingSummary } from "~/lib/course-ratings.server";
 import { db } from "~/db";
@@ -13,7 +14,6 @@ import {
   users,
   modules,
   lessons,
-  enrollments,
   lessonProgress,
   courseRatings,
   LessonProgressStatus,
@@ -131,17 +131,6 @@ function getLessonCountForCourse(courseId: number) {
     .get();
 
   return count?.count ?? 0;
-}
-
-function isUserEnrolled(userId: number, courseId: number) {
-  const enrollment = db
-    .select()
-    .from(enrollments)
-    .where(
-      and(eq(enrollments.userId, userId), eq(enrollments.courseId, courseId))
-    )
-    .get();
-  return !!enrollment;
 }
 
 function getCourseLessonIds(courseId: number): number[] {
@@ -365,9 +354,11 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   }
 
   const lessonCount = getLessonCountForCourse(course.id);
-  const currentUserId = await getCurrentUserId(request);
+  const { userId: currentUserId, enrolled } = await getAccess(
+    request,
+    course.id
+  );
 
-  let enrolled = false;
   let progress = 0;
   let lessonProgressMap: Record<number, string> = {};
   let nextLessonId: number | null = null;
@@ -376,31 +367,27 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     lastDayOfRefundWindow: string;
   } | null = null;
 
-  if (currentUserId) {
-    enrolled = isUserEnrolled(currentUserId, course.id);
-
-    if (enrolled) {
-      const eligibility = getRefundEligibility(currentUserId, course.id);
-      if (eligibility.eligible) {
-        refundEligibility = {
-          refundableAmount: eligibility.refundableAmount,
-          lastDayOfRefundWindow: eligibility.lastDayOfRefundWindow,
-        };
-      }
-
-      progress = calculateProgress(currentUserId, course.id, false);
-
-      const progressRecords = getLessonProgressForCourse(
-        currentUserId,
-        course.id
-      );
-      for (const record of progressRecords) {
-        lessonProgressMap[record.lessonId] = record.status;
-      }
-
-      const nextLesson = getNextIncompleteLesson(currentUserId, course.id);
-      nextLessonId = nextLesson?.id ?? null;
+  if (currentUserId && enrolled) {
+    const eligibility = getRefundEligibility(currentUserId, course.id);
+    if (eligibility.eligible) {
+      refundEligibility = {
+        refundableAmount: eligibility.refundableAmount,
+        lastDayOfRefundWindow: eligibility.lastDayOfRefundWindow,
+      };
     }
+
+    progress = calculateProgress(currentUserId, course.id, false);
+
+    const progressRecords = getLessonProgressForCourse(
+      currentUserId,
+      course.id
+    );
+    for (const record of progressRecords) {
+      lessonProgressMap[record.lessonId] = record.status;
+    }
+
+    const nextLesson = getNextIncompleteLesson(currentUserId, course.id);
+    nextLessonId = nextLesson?.id ?? null;
   }
 
   // Render sales copy from Markdown to HTML server-side
@@ -448,7 +435,7 @@ export async function action({ params, request }: Route.ActionArgs) {
     throw data("Course not found", { status: 404 });
   }
 
-  if (!isUserEnrolled(currentUserId, course.id)) {
+  if (!(await getAccess(request, course.id)).enrolled) {
     throw data("You must be enrolled in this course to rate it.", {
       status: 403,
     });
