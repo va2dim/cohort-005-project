@@ -3,6 +3,7 @@ import {
   Form,
   isRouteErrorResponse,
   Link,
+  useActionData,
   useNavigation,
 } from "react-router";
 import { z } from "zod";
@@ -12,6 +13,8 @@ import { requireAdmin } from "~/lib/access.server";
 import {
   approveRefundRequest,
   buildRefundApprovedEmail,
+  buildRefundDeclinedEmail,
+  declineRefundRequest,
   listPendingRefundRequests,
   logEmail,
   type PendingRefundRequestSummary,
@@ -21,11 +24,23 @@ import { formatDuration, formatPrice } from "~/lib/utils";
 import { RefundRequestStatus } from "~/db/schema";
 import { Button } from "~/components/ui/button";
 import { Card, CardContent, CardHeader } from "~/components/ui/card";
+import { Label } from "~/components/ui/label";
+import { Textarea } from "~/components/ui/textarea";
+
+const NOTE_REQUIRED = "Write a note for the learner to decline.";
 
 const refundResolutionSchema = z.discriminatedUnion("intent", [
   z.object({
     intent: z.literal("approve"),
     refundRequestId: z.coerce.number().int(),
+  }),
+  z.object({
+    intent: z.literal("decline"),
+    refundRequestId: z.coerce.number().int(),
+    note: z
+      .string({ required_error: NOTE_REQUIRED })
+      .trim()
+      .min(1, NOTE_REQUIRED),
   }),
 ]);
 
@@ -48,7 +63,32 @@ export async function action({ request }: Route.ActionArgs) {
   const parsed = parseFormData(formData, refundResolutionSchema);
 
   if (!parsed.success) {
+    if (parsed.errors.note && formData.get("intent") === "decline") {
+      return data(
+        {
+          errors: { note: parsed.errors.note },
+          refundRequestId: Number(formData.get("refundRequestId")),
+        },
+        { status: 400 }
+      );
+    }
     throw data("Invalid refund resolution.", { status: 400 });
+  }
+
+  if (parsed.data.intent === "decline") {
+    const { note } = parsed.data;
+    const declined = declineRefundRequest(parsed.data.refundRequestId, userId);
+
+    logEmail(
+      buildRefundDeclinedEmail({
+        learnerName: declined.learnerName,
+        learnerEmail: declined.learnerEmail,
+        courseTitle: declined.courseTitle,
+        note,
+      })
+    );
+
+    return { declined: declined.id };
   }
 
   const approved = approveRefundRequest(parsed.data.refundRequestId, userId);
@@ -101,9 +141,19 @@ function RefundRequestCard({
   request: PendingRefundRequestSummary;
 }) {
   const navigation = useNavigation();
-  const isApproving =
+  const actionData = useActionData<typeof action>();
+  const submittingIntent =
     navigation.state !== "idle" &&
-    navigation.formData?.get("refundRequestId") === String(request.id);
+    navigation.formData?.get("refundRequestId") === String(request.id)
+      ? navigation.formData.get("intent")
+      : null;
+  const isResolving = submittingIntent !== null;
+  const noteError =
+    actionData &&
+    "errors" in actionData &&
+    actionData.refundRequestId === request.id
+      ? actionData.errors.note
+      : undefined;
 
   return (
     <Card>
@@ -118,8 +168,8 @@ function RefundRequestCard({
           <Form method="post">
             <input type="hidden" name="intent" value="approve" />
             <input type="hidden" name="refundRequestId" value={request.id} />
-            <Button type="submit" disabled={isApproving}>
-              {isApproving
+            <Button type="submit" disabled={isResolving}>
+              {submittingIntent === "approve"
                 ? "Approving…"
                 : `Approve and refund ${formatPrice(request.refundableAmount)}`}
             </Button>
@@ -171,6 +221,24 @@ function RefundRequestCard({
             </ul>
           )}
         </div>
+        <Form method="post" className="space-y-2 border-t pt-4">
+          <input type="hidden" name="intent" value="decline" />
+          <input type="hidden" name="refundRequestId" value={request.id} />
+          <Label htmlFor={`decline-note-${request.id}`}>
+            Decline with a note to the learner
+          </Label>
+          <Textarea
+            id={`decline-note-${request.id}`}
+            name="note"
+            rows={3}
+            placeholder="For example: withdrawn at your request."
+            aria-invalid={noteError ? true : undefined}
+          />
+          {noteError && <p className="text-sm text-destructive">{noteError}</p>}
+          <Button type="submit" variant="outline" disabled={isResolving}>
+            {submittingIntent === "decline" ? "Declining…" : "Decline"}
+          </Button>
+        </Form>
       </CardContent>
     </Card>
   );

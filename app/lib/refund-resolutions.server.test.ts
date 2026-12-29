@@ -14,8 +14,11 @@ vi.mock("~/db", () => ({
 import {
   approveRefundRequest,
   buildRefundApprovedEmail,
+  buildRefundDeclinedEmail,
+  declineRefundRequest,
   listPendingRefundRequests,
 } from "./refund-resolutions.server";
+import { getRefundEligibility } from "./refunds.server";
 
 let base: ReturnType<typeof seedBaseData>;
 let admin: typeof schema.users.$inferSelect;
@@ -182,6 +185,91 @@ describe("approveRefundRequest", () => {
       status: schema.RefundRequestStatus.Declined,
       amountRefunded: null,
     });
+  });
+});
+
+describe("declineRefundRequest", () => {
+  it("records the decline without refunding or touching access", () => {
+    const purchase = seedPurchase(base.user.id, 4900);
+    seedEnrollment(base.user.id);
+    const request = seedRefundRequest(purchase.id);
+    const lesson = seedLesson();
+    testDb
+      .insert(schema.lessonProgress)
+      .values({
+        userId: base.user.id,
+        lessonId: lesson.id,
+        status: schema.LessonProgressStatus.Completed,
+      })
+      .run();
+    const now = new Date(2026, 2, 1, 10, 0);
+
+    declineRefundRequest(request.id, admin.id, now);
+
+    expect(getRefundRequest(request.id)).toMatchObject({
+      status: schema.RefundRequestStatus.Declined,
+      amountRefunded: null,
+      resolvedByUserId: admin.id,
+      resolvedAt: now.toISOString(),
+    });
+    expect(getEnrollments(base.user.id)).toHaveLength(1);
+    expect(testDb.select().from(schema.lessonProgress).all()).toHaveLength(1);
+  });
+
+  it("refuses a request that already has a Resolution", () => {
+    const purchase = seedPurchase(base.user.id);
+    const request = seedRefundRequest(purchase.id, {
+      status: schema.RefundRequestStatus.Approved,
+      amountRefunded: 4900,
+    });
+
+    expect(() => declineRefundRequest(request.id, admin.id)).toThrow(
+      expect.objectContaining({
+        init: expect.objectContaining({ status: 409 }),
+      })
+    );
+    expect(getRefundRequest(request.id)?.status).toBe(
+      schema.RefundRequestStatus.Approved
+    );
+  });
+
+  it("lets the learner ask again while still Eligible", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 0, 3));
+    const purchase = seedPurchase(base.user.id);
+    seedEnrollment(base.user.id);
+    const request = seedRefundRequest(purchase.id);
+    expect(getRefundEligibility(base.user.id, base.course.id).eligible).toBe(
+      false
+    );
+
+    declineRefundRequest(request.id, admin.id);
+
+    expect(getRefundEligibility(base.user.id, base.course.id)).toMatchObject({
+      eligible: true,
+      purchaseId: purchase.id,
+    });
+    vi.useRealTimers();
+  });
+});
+
+describe("buildRefundDeclinedEmail", () => {
+  it("gives the learner the Admin's note and the support contact", () => {
+    vi.stubEnv("SUPPORT_EMAIL", "help@cadence.example");
+
+    const email = buildRefundDeclinedEmail({
+      learnerName: "Sam",
+      learnerEmail: "sam@example.com",
+      courseTitle: "Test Course",
+      note: "Withdrawn at your request.",
+    });
+
+    expect(email.to).toBe("sam@example.com");
+    expect(email.subject).toBe("Refund request declined — Test Course");
+    expect(email.body).toContain("Withdrawn at your request.");
+    expect(email.body).toContain("help@cadence.example");
+
+    vi.unstubAllEnvs();
   });
 });
 
