@@ -38,6 +38,7 @@ import {
 } from "~/db/schema";
 import { splitRevenue, type AnalyticsRange } from "~/lib/analytics";
 import { getDiscountForCountry } from "~/lib/ppp";
+import { ratedByEnrolledLearner } from "~/lib/course-ratings.server";
 import {
   ANALYTICS_RANGES,
   PLATFORM_FEE_PERCENT,
@@ -392,7 +393,12 @@ function getRatingSummary(
     })
     .from(courseRatings)
     .innerJoin(courses, eq(courseRatings.courseId, courses.id))
-    .where(scopeOn(courseRatings.createdAt, instructorId, range))
+    .where(
+      and(
+        scopeOn(courseRatings.createdAt, instructorId, range),
+        ratedByEnrolledLearner()
+      )
+    )
     .get();
 
   if (!row || row.count === 0 || row.average === null) {
