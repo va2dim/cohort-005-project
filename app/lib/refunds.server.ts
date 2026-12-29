@@ -24,6 +24,9 @@ export type RefundEligibilityFacts = {
   purchasedAt: string;
   amountPaid: number;
   hasPendingRefundRequest: boolean;
+  // An approved Refund Request on any purchase of this course, earlier ones
+  // included. Declined requests do not count.
+  hasBeenRefundedForCourse: boolean;
   hasClaimedTeamSeat: boolean;
   watchedSeconds: number;
   completedLessonCount: number;
@@ -59,6 +62,17 @@ export function assessRefundEligibility(
       eligible: false,
       reason: "You already have a refund request pending on this purchase.",
       status: 409,
+    };
+  }
+
+  // One Refund per learner per course. Buying again is allowed; refunding
+  // again is not.
+  if (facts.hasBeenRefundedForCourse) {
+    return {
+      eligible: false,
+      reason:
+        "You have already had a refund for this course, so this purchase cannot be refunded.",
+      status: 403,
     };
   }
 
@@ -133,6 +147,23 @@ function getPendingRefundRequest(purchaseId: number) {
       )
     )
     .get();
+}
+
+function hasBeenRefundedForCourse(userId: number, courseId: number) {
+  const refund = db
+    .select({ id: refundRequests.id })
+    .from(refundRequests)
+    .innerJoin(purchases, eq(refundRequests.purchaseId, purchases.id))
+    .where(
+      and(
+        eq(purchases.userId, userId),
+        eq(purchases.courseId, courseId),
+        eq(refundRequests.status, RefundRequestStatus.Approved)
+      )
+    )
+    .get();
+
+  return refund !== undefined;
 }
 
 function getLessonIdsForCourse(courseId: number): number[] {
@@ -230,6 +261,7 @@ export function getRefundEligibility(
     purchasedAt: purchase.createdAt,
     amountPaid: purchase.amountPaid,
     hasPendingRefundRequest: getPendingRefundRequest(purchase.id) !== undefined,
+    hasBeenRefundedForCourse: hasBeenRefundedForCourse(userId, courseId),
     hasClaimedTeamSeat: hasClaimedTeamSeat(purchase.id),
     ...getCourseProgressFigures(userId, courseId),
   });
