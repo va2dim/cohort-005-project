@@ -227,6 +227,29 @@ function hasClaimedTeamSeat(purchaseId: number) {
 }
 
 /**
+ * Whether a team purchase's unclaimed seats can still be claimed. Not while a
+ * Refund Request on it is pending, and never once it has been refunded: the
+ * Refund voids its unclaimed seats.
+ */
+export function canClaimTeamSeat(purchaseId: number) {
+  const openOrApproved = db
+    .select({ id: refundRequests.id })
+    .from(refundRequests)
+    .where(
+      and(
+        eq(refundRequests.purchaseId, purchaseId),
+        inArray(refundRequests.status, [
+          RefundRequestStatus.Pending,
+          RefundRequestStatus.Approved,
+        ])
+      )
+    )
+    .get();
+
+  return openOrApproved === undefined;
+}
+
+/**
  * The learner's watch and completion figures for a course: what the refund
  * limits are measured against, and what an Admin sees when resolving.
  */

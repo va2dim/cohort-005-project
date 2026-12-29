@@ -204,7 +204,12 @@ describe("declineRefundRequest", () => {
       .run();
     const now = new Date(2026, 2, 1, 10, 0);
 
-    declineRefundRequest(request.id, admin.id, "Withdrawn at your request.", now);
+    declineRefundRequest(
+      request.id,
+      admin.id,
+      "Withdrawn at your request.",
+      now
+    );
 
     expect(getRefundRequest(request.id)).toMatchObject({
       status: schema.RefundRequestStatus.Declined,
@@ -224,7 +229,9 @@ describe("declineRefundRequest", () => {
       amountRefunded: 4900,
     });
 
-    expect(() => declineRefundRequest(request.id, admin.id, "Too late.")).toThrow(
+    expect(() =>
+      declineRefundRequest(request.id, admin.id, "Too late.")
+    ).toThrow(
       expect.objectContaining({
         init: expect.objectContaining({ status: 409 }),
       })
