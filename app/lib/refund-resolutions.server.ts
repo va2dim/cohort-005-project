@@ -186,6 +186,31 @@ export function approveRefundRequest(
 }
 
 /**
+ * Declining refunds nothing and leaves the enrollment and Course Progress as
+ * they are, so access comes back once the request is no longer pending. The
+ * learner may ask again while the purchase is still Eligible. This is also how
+ * an Admin withdraws a request the learner made by mistake.
+ */
+export function declineRefundRequest(
+  requestId: number,
+  adminUserId: number,
+  now: Date = new Date()
+) {
+  return resolvePendingRefundRequest(requestId, (tx, request) => {
+    tx.update(refundRequests)
+      .set({
+        status: RefundRequestStatus.Declined,
+        resolvedByUserId: adminUserId,
+        resolvedAt: now.toISOString(),
+      })
+      .where(eq(refundRequests.id, request.id))
+      .run();
+
+    return request;
+  });
+}
+
+/**
  * There is no mail transport yet, so refund emails go to the server log.
  */
 export function logEmail(email: { to: string; subject: string; body: string }) {
@@ -210,6 +235,33 @@ export function buildRefundApprovedEmail(input: {
       `Your refund request for "${input.courseTitle}" has been approved. We have refunded ${formatPrice(input.amountRefunded)}, the amount you paid.`,
       "",
       "Your access to the course has ended. Your progress is kept, so if you buy the course again you can pick up where you left off.",
+      "",
+      `Questions? Write to us at ${getSupportEmail()}.`,
+      "",
+      "— The Cadence team",
+    ].join("\n"),
+  };
+}
+
+/**
+ * What a learner gets when their Refund Request is declined: the Admin's note.
+ */
+export function buildRefundDeclinedEmail(input: {
+  learnerName: string;
+  learnerEmail: string;
+  courseTitle: string;
+  note: string;
+}) {
+  return {
+    to: input.learnerEmail,
+    subject: `Refund request declined — ${input.courseTitle}`,
+    body: [
+      `Hi ${input.learnerName},`,
+      "",
+      `Your refund request for "${input.courseTitle}" has been declined. Nothing has been refunded, and your access to the course is back.`,
+      "",
+      "A note from our team:",
+      input.note,
       "",
       `Questions? Write to us at ${getSupportEmail()}.`,
       "",

@@ -40,6 +40,14 @@ function approveForm(id: number) {
   return form;
 }
 
+function declineForm(id: number, note?: string) {
+  const form = new FormData();
+  form.set("intent", "decline");
+  form.set("refundRequestId", String(id));
+  if (note !== undefined) form.set("note", note);
+  return form;
+}
+
 async function statusOf(promise: Promise<unknown>) {
   try {
     await promise;
@@ -144,6 +152,85 @@ describe("admin refunds screen", () => {
 
     expect(await approve()).toBe(200);
     expect(await approve()).toBe(409);
+    vi.restoreAllMocks();
+  });
+
+  it("lets only Admins decline", async () => {
+    const decline = async (userId: number | null) =>
+      statusOf(
+        action({
+          request: await requestAs(
+            userId,
+            declineForm(refundRequestId, "No refund.")
+          ),
+        } as ActionArgs)
+      );
+
+    expect(await decline(null)).toBe(401);
+    expect(await decline(base.user.id)).toBe(403);
+    expect(await decline(base.instructor.id)).toBe(403);
+    expect(testDb.select().from(schema.refundRequests).get()?.status).toBe(
+      schema.RefundRequestStatus.Pending
+    );
+  });
+
+  it("requires a note to decline", async () => {
+    for (const note of [undefined, "", "   "]) {
+      const result = await action({
+        request: await requestAs(admin.id, declineForm(refundRequestId, note)),
+      } as ActionArgs);
+
+      expect(result).toMatchObject({
+        init: { status: 400 },
+        data: { errors: { note: expect.any(String) } },
+      });
+    }
+    expect(testDb.select().from(schema.refundRequests).get()?.status).toBe(
+      schema.RefundRequestStatus.Pending
+    );
+  });
+
+  it("declines and logs the note with the support contact", async () => {
+    vi.stubEnv("SUPPORT_EMAIL", "help@cadence.example");
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    await action({
+      request: await requestAs(
+        admin.id,
+        declineForm(refundRequestId, "Withdrawn at your request.")
+      ),
+    } as ActionArgs);
+
+    expect(testDb.select().from(schema.refundRequests).get()).toMatchObject({
+      status: schema.RefundRequestStatus.Declined,
+      amountRefunded: null,
+      resolvedByUserId: admin.id,
+    });
+    const logged = log.mock.calls.map((call) => String(call[0])).join("\n");
+    expect(logged).toContain("to=test@example.com");
+    expect(logged).toContain("Withdrawn at your request.");
+    expect(logged).toContain("help@cadence.example");
+
+    log.mockRestore();
+    vi.unstubAllEnvs();
+  });
+
+  it("refuses to decline a request that is already resolved", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    await action({
+      request: await requestAs(admin.id, approveForm(refundRequestId)),
+    } as ActionArgs);
+
+    expect(
+      await statusOf(
+        action({
+          request: await requestAs(
+            admin.id,
+            declineForm(refundRequestId, "Too late.")
+          ),
+        } as ActionArgs)
+      )
+    ).toBe(409);
     vi.restoreAllMocks();
   });
 });
