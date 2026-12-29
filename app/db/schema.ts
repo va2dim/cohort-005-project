@@ -244,6 +244,8 @@ export const refundRequests = sqliteTable(
     reason: text("reason").notNull(),
     // Null until someone approves — a declined request refunds nothing.
     amountRefunded: integer("amount_refunded"),
+    // The Admin's note to the learner. Null unless declined.
+    declineNote: text("decline_note"),
     requestedAt: text("requested_at")
       .notNull()
       .$defaultFn(() => new Date().toISOString()),

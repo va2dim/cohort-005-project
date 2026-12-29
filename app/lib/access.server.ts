@@ -1,19 +1,12 @@
 import { data } from "react-router";
 import { eq, and } from "drizzle-orm";
 import { db } from "~/db";
-import {
-  UserRole,
-  users,
-  courses,
-  enrollments,
-  purchases,
-  refundRequests,
-  RefundRequestStatus,
-} from "~/db/schema";
+import { UserRole, users, courses, enrollments, purchases } from "~/db/schema";
 import { getCurrentUserId } from "~/lib/session";
 import { resolveCountry } from "~/lib/country.server";
 import { checkPppAccess } from "~/lib/ppp";
-import { getSupportEmail } from "~/lib/support.server";
+import { refundRequestPendingMessage } from "~/lib/refund-messages.server";
+import { hasPendingRefundRequest } from "~/lib/refunds.server";
 
 function getUserById(id: number) {
   return db.select().from(users).where(eq(users.id, id)).get();
@@ -45,28 +38,6 @@ function findPurchase(userId: number, courseId: number) {
     .get();
 }
 
-function hasPendingRefundRequest(userId: number, courseId: number) {
-  return !!db
-    .select({ id: refundRequests.id })
-    .from(refundRequests)
-    .innerJoin(purchases, eq(purchases.id, refundRequests.purchaseId))
-    .where(
-      and(
-        eq(purchases.userId, userId),
-        eq(purchases.courseId, courseId),
-        eq(refundRequests.status, RefundRequestStatus.Pending)
-      )
-    )
-    .get();
-}
-
-/**
- * What a learner sees while their Refund Request is pending (ADR 0001).
- */
-export function refundPausedMessage() {
-  return `Your refund request is being reviewed — access is paused until it's resolved. Questions? Email ${getSupportEmail()}.`;
-}
-
 // ─── Access Resolution ───
 // One place that answers "who is this, and what may they do with this course?".
 //
@@ -92,7 +63,7 @@ export type Access = {
    * A Refund Request on their purchase is waiting for an Admin. Access is
    * frozen until it is resolved (ADR 0001); a decline gives it back.
    */
-  refundPending: boolean;
+  refundRequestPending: boolean;
   /**
    * May they read the course's content (lesson bodies, comments)?
    * Staff always can. Students need an enrollment that isn't PPP-blocked and
@@ -111,7 +82,7 @@ const SIGNED_OUT: Access = {
   pppBlocked: false,
   pppBlockedCountry: null,
   pppPurchaseCountry: null,
-  refundPending: false,
+  refundRequestPending: false,
   canViewContent: false,
 };
 
@@ -149,7 +120,7 @@ export async function getAccess(
     );
   }
 
-  const refundPending =
+  const refundRequestPending =
     enrolled && !isStaff && hasPendingRefundRequest(userId, courseId);
 
   return {
@@ -162,8 +133,9 @@ export async function getAccess(
     pppBlocked: ppp.blocked,
     pppBlockedCountry: ppp.blockedCountry,
     pppPurchaseCountry: ppp.purchaseCountry,
-    refundPending,
-    canViewContent: isStaff || (enrolled && !ppp.blocked && !refundPending),
+    refundRequestPending,
+    canViewContent:
+      isStaff || (enrolled && !ppp.blocked && !refundRequestPending),
   };
 }
 
@@ -192,8 +164,8 @@ export async function requireContentAccess(
     throw data("Select a user from the DevUI panel.", { status: 401 });
   }
 
-  if (access.refundPending) {
-    throw data(refundPausedMessage(), { status: 403 });
+  if (access.refundRequestPending) {
+    throw data(refundRequestPendingMessage(), { status: 403 });
   }
 
   if (!access.canViewContent) {
@@ -224,20 +196,34 @@ export async function requireStaff(
 }
 
 /**
+ * Throws 401 when signed out, 403 with `message` unless the user has one of
+ * `roles`.
+ */
+async function requireRole(
+  request: Request,
+  roles: UserRole[],
+  message: string
+) {
+  const userId = await requireUserId(request);
+  const user = getUserById(userId);
+
+  if (!user || !roles.includes(user.role)) {
+    throw data(message, { status: 403 });
+  }
+
+  return { userId, user };
+}
+
+/**
  * Throws unless the user is an instructor or an admin, without tying them to a
  * particular course — for pages that span all of someone's courses.
  */
 export async function requireInstructorOrAdmin(request: Request) {
-  const userId = await requireUserId(request);
-  const user = getUserById(userId);
-
-  if (
-    !user ||
-    (user.role !== UserRole.Instructor && user.role !== UserRole.Admin)
-  ) {
-    throw data("Only instructors can access this page.", { status: 403 });
-  }
-
+  const { userId, user } = await requireRole(
+    request,
+    [UserRole.Instructor, UserRole.Admin],
+    "Only instructors can access this page."
+  );
   return { userId, user, isAdmin: user.role === UserRole.Admin };
 }
 
@@ -245,12 +231,5 @@ export async function requireInstructorOrAdmin(request: Request) {
  * Throws 401 when signed out, 403 unless the user is an admin.
  */
 export async function requireAdmin(request: Request) {
-  const userId = await requireUserId(request);
-  const user = getUserById(userId);
-
-  if (!user || user.role !== UserRole.Admin) {
-    throw data("Only admins can do that.", { status: 403 });
-  }
-
-  return { userId, user };
+  return requireRole(request, [UserRole.Admin], "Only admins can do that.");
 }

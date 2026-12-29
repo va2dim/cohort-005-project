@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, lt } from "drizzle-orm";
+import { and, asc, desc, eq, lte, ne } from "drizzle-orm";
 import { data } from "react-router";
 import { db } from "~/db";
 import {
@@ -10,8 +10,6 @@ import {
   users,
 } from "~/db/schema";
 import { getCourseProgressFigures } from "~/lib/refunds.server";
-import { getSupportEmail } from "~/lib/support.server";
-import { formatPrice } from "~/lib/utils";
 
 // See GLOSSARY.md for Refund Request, Resolution and Refund, and ADR 0001 for
 // why a Resolution never touches Course Progress. Every Resolution goes
@@ -19,94 +17,15 @@ import { formatPrice } from "~/lib/utils";
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
-type PendingRefundRequest = {
-  id: number;
-  purchaseId: number;
-  userId: number;
-  courseId: number;
-  amountPaid: number;
-  learnerName: string;
-  learnerEmail: string;
-  courseTitle: string;
-};
-
 /**
- * Runs `resolve` in one transaction with the request, but only while it is
- * still pending. Throws 404 for an unknown request and 409 for one that already
- * has a Resolution.
+ * A Refund Request with its purchase, learner and course: the shape the Admin
+ * screen lists and the refund emails are addressed from.
  */
-function resolvePendingRefundRequest<T>(
-  requestId: number,
-  resolve: (tx: Transaction, request: PendingRefundRequest) => T
-): T {
-  return db.transaction((tx) => {
-    const request = tx
-      .select({
-        id: refundRequests.id,
-        status: refundRequests.status,
-        purchaseId: refundRequests.purchaseId,
-        userId: purchases.userId,
-        courseId: purchases.courseId,
-        amountPaid: purchases.amountPaid,
-        learnerName: users.name,
-        learnerEmail: users.email,
-        courseTitle: courses.title,
-      })
-      .from(refundRequests)
-      .innerJoin(purchases, eq(refundRequests.purchaseId, purchases.id))
-      .innerJoin(users, eq(purchases.userId, users.id))
-      .innerJoin(courses, eq(purchases.courseId, courses.id))
-      .where(eq(refundRequests.id, requestId))
-      .get();
-
-    if (!request) {
-      throw data("Refund request not found.", { status: 404 });
-    }
-
-    const { status, ...pending } = request;
-
-    if (status !== RefundRequestStatus.Pending) {
-      throw data("This refund request has already been resolved.", {
-        status: 409,
-      });
-    }
-
-    return resolve(tx, pending);
-  });
-}
-
-function getEarlierRefundRequests(learnerId: number, before: string) {
-  return db
+function selectRefundRequests(from: Transaction | typeof db = db) {
+  return from
     .select({
       id: refundRequests.id,
-      courseTitle: courses.title,
-      requestedAt: refundRequests.requestedAt,
       status: refundRequests.status,
-      amountRefunded: refundRequests.amountRefunded,
-      resolvedAt: refundRequests.resolvedAt,
-    })
-    .from(refundRequests)
-    .innerJoin(purchases, eq(refundRequests.purchaseId, purchases.id))
-    .innerJoin(courses, eq(purchases.courseId, courses.id))
-    .where(
-      and(
-        eq(purchases.userId, learnerId),
-        lt(refundRequests.requestedAt, before)
-      )
-    )
-    .orderBy(desc(refundRequests.requestedAt))
-    .all();
-}
-
-/**
- * Pending Refund Requests, oldest first, each with what an Admin needs to
- * decide it: the purchase, the Refundable Amount, the learner's current watch
- * and completion figures, and their earlier Refund Requests on any course.
- */
-export function listPendingRefundRequests() {
-  const pending = db
-    .select({
-      id: refundRequests.id,
       reason: refundRequests.reason,
       requestedAt: refundRequests.requestedAt,
       purchasedAt: purchases.createdAt,
@@ -120,12 +39,15 @@ export function listPendingRefundRequests() {
     .from(refundRequests)
     .innerJoin(purchases, eq(refundRequests.purchaseId, purchases.id))
     .innerJoin(users, eq(purchases.userId, users.id))
-    .innerJoin(courses, eq(purchases.courseId, courses.id))
-    .where(eq(refundRequests.status, RefundRequestStatus.Pending))
-    .orderBy(asc(refundRequests.requestedAt), asc(refundRequests.id))
-    .all();
+    .innerJoin(courses, eq(purchases.courseId, courses.id));
+}
 
-  return pending.map((row) => ({
+type RefundRequestRow = ReturnType<
+  ReturnType<typeof selectRefundRequests>["all"]
+>[number];
+
+function toRefundRequest(row: RefundRequestRow) {
+  return {
     id: row.id,
     learner: {
       id: row.learnerId,
@@ -135,12 +57,110 @@ export function listPendingRefundRequests() {
     course: { id: row.courseId, title: row.courseTitle },
     purchasedAt: row.purchasedAt,
     amountPaid: row.amountPaid,
-    // Refunds are never partial: the Refundable Amount is what was paid.
-    refundableAmount: row.amountPaid,
     reason: row.reason,
     requestedAt: row.requestedAt,
+  };
+}
+
+type PendingRefundRequest = ReturnType<typeof toRefundRequest>;
+
+/**
+ * Runs `resolve` in one transaction with the request, but only while it is
+ * still pending. Throws 404 for an unknown request and 409 for one that already
+ * has a Resolution.
+ */
+function resolvePendingRefundRequest<T>(
+  requestId: number,
+  resolve: (tx: Transaction, request: PendingRefundRequest) => T
+): T {
+  return db.transaction((tx) => {
+    const row = selectRefundRequests(tx)
+      .where(eq(refundRequests.id, requestId))
+      .get();
+
+    if (!row) {
+      throw data("Refund request not found.", { status: 404 });
+    }
+
+    if (row.status !== RefundRequestStatus.Pending) {
+      throw data("This refund request has already been resolved.", {
+        status: 409,
+      });
+    }
+
+    return resolve(tx, toRefundRequest(row));
+  });
+}
+
+/** Records the Resolution: its status, who resolved it and when. */
+function recordResolution(
+  tx: Transaction,
+  requestId: number,
+  resolution: {
+    status: RefundRequestStatus.Approved | RefundRequestStatus.Declined;
+    adminUserId: number;
+    now: Date;
+    amountRefunded?: number;
+    declineNote?: string;
+  }
+) {
+  tx.update(refundRequests)
+    .set({
+      status: resolution.status,
+      amountRefunded: resolution.amountRefunded,
+      declineNote: resolution.declineNote,
+      resolvedByUserId: resolution.adminUserId,
+      resolvedAt: resolution.now.toISOString(),
+    })
+    .where(eq(refundRequests.id, requestId))
+    .run();
+}
+
+function getEarlierRefundRequests(
+  learnerId: number,
+  pending: { id: number; requestedAt: string }
+) {
+  return db
+    .select({
+      id: refundRequests.id,
+      courseTitle: courses.title,
+      requestedAt: refundRequests.requestedAt,
+      status: refundRequests.status,
+      amountRefunded: refundRequests.amountRefunded,
+      declineNote: refundRequests.declineNote,
+      resolvedAt: refundRequests.resolvedAt,
+    })
+    .from(refundRequests)
+    .innerJoin(purchases, eq(refundRequests.purchaseId, purchases.id))
+    .innerJoin(courses, eq(purchases.courseId, courses.id))
+    .where(
+      and(
+        eq(purchases.userId, learnerId),
+        ne(refundRequests.id, pending.id),
+        lte(refundRequests.requestedAt, pending.requestedAt)
+      )
+    )
+    .orderBy(desc(refundRequests.requestedAt), desc(refundRequests.id))
+    .all();
+}
+
+/**
+ * Pending Refund Requests, oldest first, each with what an Admin needs to
+ * decide it: the purchase, the Refundable Amount, the learner's current watch
+ * and completion figures, and their earlier Refund Requests on any course.
+ */
+export function listPendingRefundRequests() {
+  const pending = selectRefundRequests()
+    .where(eq(refundRequests.status, RefundRequestStatus.Pending))
+    .orderBy(asc(refundRequests.requestedAt), asc(refundRequests.id))
+    .all();
+
+  return pending.map((row) => ({
+    ...toRefundRequest(row),
+    // Refunds are never partial: the Refundable Amount is what was paid.
+    refundableAmount: row.amountPaid,
     ...getCourseProgressFigures(row.learnerId, row.courseId),
-    earlierRequests: getEarlierRefundRequests(row.learnerId, row.requestedAt),
+    earlierRequests: getEarlierRefundRequests(row.learnerId, row),
   }));
 }
 
@@ -162,21 +182,18 @@ export function approveRefundRequest(
   now: Date = new Date()
 ) {
   return resolvePendingRefundRequest(requestId, (tx, request) => {
-    tx.update(refundRequests)
-      .set({
-        status: RefundRequestStatus.Approved,
-        amountRefunded: request.amountPaid,
-        resolvedByUserId: adminUserId,
-        resolvedAt: now.toISOString(),
-      })
-      .where(eq(refundRequests.id, request.id))
-      .run();
+    recordResolution(tx, request.id, {
+      status: RefundRequestStatus.Approved,
+      adminUserId,
+      now,
+      amountRefunded: request.amountPaid,
+    });
 
     tx.delete(enrollments)
       .where(
         and(
-          eq(enrollments.userId, request.userId),
-          eq(enrollments.courseId, request.courseId)
+          eq(enrollments.userId, request.learner.id),
+          eq(enrollments.courseId, request.course.id)
         )
       )
       .run();
@@ -194,78 +211,17 @@ export function approveRefundRequest(
 export function declineRefundRequest(
   requestId: number,
   adminUserId: number,
+  note: string,
   now: Date = new Date()
 ) {
   return resolvePendingRefundRequest(requestId, (tx, request) => {
-    tx.update(refundRequests)
-      .set({
-        status: RefundRequestStatus.Declined,
-        resolvedByUserId: adminUserId,
-        resolvedAt: now.toISOString(),
-      })
-      .where(eq(refundRequests.id, request.id))
-      .run();
+    recordResolution(tx, request.id, {
+      status: RefundRequestStatus.Declined,
+      adminUserId,
+      now,
+      declineNote: note,
+    });
 
     return request;
   });
-}
-
-/**
- * There is no mail transport yet, so refund emails go to the server log.
- */
-export function logEmail(email: { to: string; subject: string; body: string }) {
-  console.log(`[email] to=${email.to} subject=${email.subject}\n${email.body}`);
-}
-
-/**
- * The confirmation a learner gets when their Refund Request is approved.
- */
-export function buildRefundApprovedEmail(input: {
-  learnerName: string;
-  learnerEmail: string;
-  courseTitle: string;
-  amountRefunded: number;
-}) {
-  return {
-    to: input.learnerEmail,
-    subject: `Refund approved — ${input.courseTitle}`,
-    body: [
-      `Hi ${input.learnerName},`,
-      "",
-      `Your refund request for "${input.courseTitle}" has been approved. We have refunded ${formatPrice(input.amountRefunded)}, the amount you paid.`,
-      "",
-      "Your access to the course has ended. Your progress is kept, so if you buy the course again you can pick up where you left off.",
-      "",
-      `Questions? Write to us at ${getSupportEmail()}.`,
-      "",
-      "— The Cadence team",
-    ].join("\n"),
-  };
-}
-
-/**
- * What a learner gets when their Refund Request is declined: the Admin's note.
- */
-export function buildRefundDeclinedEmail(input: {
-  learnerName: string;
-  learnerEmail: string;
-  courseTitle: string;
-  note: string;
-}) {
-  return {
-    to: input.learnerEmail,
-    subject: `Refund request declined — ${input.courseTitle}`,
-    body: [
-      `Hi ${input.learnerName},`,
-      "",
-      `Your refund request for "${input.courseTitle}" has been declined. Nothing has been refunded, and your access to the course is back.`,
-      "",
-      "A note from our team:",
-      input.note,
-      "",
-      `Questions? Write to us at ${getSupportEmail()}.`,
-      "",
-      "— The Cadence team",
-    ].join("\n"),
-  };
 }

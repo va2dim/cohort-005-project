@@ -13,8 +13,6 @@ vi.mock("~/db", () => ({
 
 import {
   approveRefundRequest,
-  buildRefundApprovedEmail,
-  buildRefundDeclinedEmail,
   declineRefundRequest,
   listPendingRefundRequests,
 } from "./refund-resolutions.server";
@@ -204,11 +202,17 @@ describe("declineRefundRequest", () => {
       .run();
     const now = new Date(2026, 2, 1, 10, 0);
 
-    declineRefundRequest(request.id, admin.id, now);
+    declineRefundRequest(
+      request.id,
+      admin.id,
+      "Withdrawn at your request.",
+      now
+    );
 
     expect(getRefundRequest(request.id)).toMatchObject({
       status: schema.RefundRequestStatus.Declined,
       amountRefunded: null,
+      declineNote: "Withdrawn at your request.",
       resolvedByUserId: admin.id,
       resolvedAt: now.toISOString(),
     });
@@ -223,7 +227,9 @@ describe("declineRefundRequest", () => {
       amountRefunded: 4900,
     });
 
-    expect(() => declineRefundRequest(request.id, admin.id)).toThrow(
+    expect(() =>
+      declineRefundRequest(request.id, admin.id, "Too late.")
+    ).toThrow(
       expect.objectContaining({
         init: expect.objectContaining({ status: 409 }),
       })
@@ -243,53 +249,13 @@ describe("declineRefundRequest", () => {
       false
     );
 
-    declineRefundRequest(request.id, admin.id);
+    declineRefundRequest(request.id, admin.id, "Withdrawn at your request.");
 
     expect(getRefundEligibility(base.user.id, base.course.id)).toMatchObject({
       eligible: true,
       purchaseId: purchase.id,
     });
     vi.useRealTimers();
-  });
-});
-
-describe("buildRefundDeclinedEmail", () => {
-  it("gives the learner the Admin's note and the support contact", () => {
-    vi.stubEnv("SUPPORT_EMAIL", "help@cadence.example");
-
-    const email = buildRefundDeclinedEmail({
-      learnerName: "Sam",
-      learnerEmail: "sam@example.com",
-      courseTitle: "Test Course",
-      note: "Withdrawn at your request.",
-    });
-
-    expect(email.to).toBe("sam@example.com");
-    expect(email.subject).toBe("Refund request declined — Test Course");
-    expect(email.body).toContain("Withdrawn at your request.");
-    expect(email.body).toContain("help@cadence.example");
-
-    vi.unstubAllEnvs();
-  });
-});
-
-describe("buildRefundApprovedEmail", () => {
-  it("confirms the Refund to the learner and gives the support contact", () => {
-    vi.stubEnv("SUPPORT_EMAIL", "help@cadence.example");
-
-    const email = buildRefundApprovedEmail({
-      learnerName: "Sam",
-      learnerEmail: "sam@example.com",
-      courseTitle: "Test Course",
-      amountRefunded: 4900,
-    });
-
-    expect(email.to).toBe("sam@example.com");
-    expect(email.subject).toBe("Refund approved — Test Course");
-    expect(email.body).toContain("$49.00");
-    expect(email.body).toContain("help@cadence.example");
-
-    vi.unstubAllEnvs();
   });
 });
 
@@ -374,10 +340,49 @@ describe("listPendingRefundRequests", () => {
           requestedAt: "2025-06-01T10:00:00.000Z",
           status: schema.RefundRequestStatus.Approved,
           amountRefunded: 2900,
+          declineNote: null,
           resolvedAt: "2025-06-02T10:00:00.000Z",
         },
       ],
     });
     expect(pending[1].earlierRequests).toEqual([]);
+  });
+
+  it("keeps an earlier request made at the same moment as the pending one", () => {
+    const sameMoment = "2026-01-03T10:00:00.000Z";
+    const earlier = seedRefundRequest(seedPurchase(base.user.id).id, {
+      status: schema.RefundRequestStatus.Declined,
+      requestedAt: sameMoment,
+    });
+    const pending = seedRefundRequest(seedPurchase(base.user.id).id, {
+      requestedAt: sameMoment,
+    });
+
+    const [listed] = listPendingRefundRequests();
+
+    expect(listed.id).toBe(pending.id);
+    expect(listed.earlierRequests.map((request) => request.id)).toEqual([
+      earlier.id,
+    ]);
+  });
+
+  it("shows the Admin's note on an earlier declined request", () => {
+    const declined = seedRefundRequest(seedPurchase(base.user.id).id, {
+      requestedAt: "2026-01-01T10:00:00.000Z",
+    });
+    declineRefundRequest(declined.id, admin.id, "Outside the limits.");
+    seedRefundRequest(seedPurchase(base.user.id).id, {
+      requestedAt: "2026-01-03T10:00:00.000Z",
+    });
+
+    const [listed] = listPendingRefundRequests();
+
+    expect(listed.earlierRequests).toEqual([
+      expect.objectContaining({
+        id: declined.id,
+        status: schema.RefundRequestStatus.Declined,
+        declineNote: "Outside the limits.",
+      }),
+    ]);
   });
 });

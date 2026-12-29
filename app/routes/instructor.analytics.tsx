@@ -33,14 +33,13 @@ import {
   modules,
   purchases,
   quizAttempts,
-  RefundRequestStatus,
-  refundRequests,
   quizzes,
   users,
 } from "~/db/schema";
 import { splitRevenue, type AnalyticsRange } from "~/lib/analytics";
 import { getDiscountForCountry } from "~/lib/ppp";
 import { ratedByEnrolledLearner } from "~/lib/course-ratings.server";
+import { purchaseNotRefunded } from "~/lib/refunds.server";
 import {
   ANALYTICS_RANGES,
   PLATFORM_FEE_PERCENT,
@@ -220,27 +219,12 @@ function scopeOn(
   return conditions.length > 0 ? and(...conditions) : undefined;
 }
 
-/**
- * The outer purchase has not been refunded. Money that went back to the
- * learner is not revenue; a pending or declined Refund Request still is.
- */
-function notRefunded() {
-  return notExists(
-    db
-      .select({ one: sql`1` })
-      .from(refundRequests)
-      .where(
-        and(
-          eq(refundRequests.purchaseId, purchases.id),
-          eq(refundRequests.status, RefundRequestStatus.Approved)
-        )
-      )
-  );
-}
-
 /** Purchases that count as revenue: in scope, in range, not refunded. */
 function purchaseScope(instructorId: number | null, range: AnalyticsRange) {
-  return and(scopeOn(purchases.createdAt, instructorId, range), notRefunded());
+  return and(
+    scopeOn(purchases.createdAt, instructorId, range),
+    purchaseNotRefunded()
+  );
 }
 
 function sinceRange(dateColumn: SQLiteColumn, range: AnalyticsRange) {
@@ -286,7 +270,7 @@ function getStudentRevenue(
         inArray(purchases.userId, studentIds),
         notExists(mintedSeats),
         ownedBy(instructorId),
-        notRefunded()
+        purchaseNotRefunded()
       )
     )
     .groupBy(purchases.userId)
@@ -313,7 +297,7 @@ function getStudentRevenue(
       and(
         inArray(coupons.redeemedByUserId, studentIds),
         ownedBy(instructorId),
-        notRefunded()
+        purchaseNotRefunded()
       )
     )
     .groupBy(coupons.redeemedByUserId)
@@ -776,7 +760,7 @@ function getCourseRevenueByCountry(
       and(
         eq(purchases.courseId, courseId),
         sinceRange(purchases.createdAt, range),
-        notRefunded()
+        purchaseNotRefunded()
       )
     )
     .groupBy(purchases.country)

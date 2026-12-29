@@ -12,13 +12,15 @@ import type { Route } from "./+types/admin.refunds";
 import { requireAdmin } from "~/lib/access.server";
 import {
   approveRefundRequest,
-  buildRefundApprovedEmail,
-  buildRefundDeclinedEmail,
   declineRefundRequest,
   listPendingRefundRequests,
-  logEmail,
   type PendingRefundRequestSummary,
 } from "~/lib/refund-resolutions.server";
+import {
+  buildRefundApprovedEmail,
+  buildRefundDeclinedEmail,
+} from "~/lib/refund-messages.server";
+import { logEmail } from "~/lib/email.server";
 import { parseFormData } from "~/lib/validation";
 import { formatDuration, formatPrice } from "~/lib/utils";
 import { RefundRequestStatus } from "~/db/schema";
@@ -29,13 +31,28 @@ import { Textarea } from "~/components/ui/textarea";
 
 const NOTE_REQUIRED = "Write a note for the learner to decline.";
 
+const RefundResolutionIntent = {
+  Approve: "approve",
+  Decline: "decline",
+} as const;
+
+// Which request and which button, without the note: enough to put a missing
+// note's error next to the right form.
+const refundResolutionTargetSchema = z.object({
+  intent: z.enum([
+    RefundResolutionIntent.Approve,
+    RefundResolutionIntent.Decline,
+  ]),
+  refundRequestId: z.coerce.number().int(),
+});
+
 const refundResolutionSchema = z.discriminatedUnion("intent", [
   z.object({
-    intent: z.literal("approve"),
+    intent: z.literal(RefundResolutionIntent.Approve),
     refundRequestId: z.coerce.number().int(),
   }),
   z.object({
-    intent: z.literal("decline"),
+    intent: z.literal(RefundResolutionIntent.Decline),
     refundRequestId: z.coerce.number().int(),
     note: z
       .string({ required_error: NOTE_REQUIRED })
@@ -63,11 +80,16 @@ export async function action({ request }: Route.ActionArgs) {
   const parsed = parseFormData(formData, refundResolutionSchema);
 
   if (!parsed.success) {
-    if (parsed.errors.note && formData.get("intent") === "decline") {
+    const target = parseFormData(formData, refundResolutionTargetSchema);
+    if (
+      parsed.errors.note &&
+      target.success &&
+      target.data.intent === RefundResolutionIntent.Decline
+    ) {
       return data(
         {
           errors: { note: parsed.errors.note },
-          refundRequestId: Number(formData.get("refundRequestId")),
+          refundRequestId: target.data.refundRequestId,
         },
         { status: 400 }
       );
@@ -75,33 +97,19 @@ export async function action({ request }: Route.ActionArgs) {
     throw data("Invalid refund resolution.", { status: 400 });
   }
 
-  if (parsed.data.intent === "decline") {
+  if (parsed.data.intent === RefundResolutionIntent.Decline) {
     const { note } = parsed.data;
-    const declined = declineRefundRequest(parsed.data.refundRequestId, userId);
-
-    logEmail(
-      buildRefundDeclinedEmail({
-        learnerName: declined.learnerName,
-        learnerEmail: declined.learnerEmail,
-        courseTitle: declined.courseTitle,
-        note,
-      })
+    const declined = declineRefundRequest(
+      parsed.data.refundRequestId,
+      userId,
+      note
     );
-
+    logEmail(buildRefundDeclinedEmail({ ...declined, note }));
     return { declined: declined.id };
   }
 
   const approved = approveRefundRequest(parsed.data.refundRequestId, userId);
-
-  logEmail(
-    buildRefundApprovedEmail({
-      learnerName: approved.learnerName,
-      learnerEmail: approved.learnerEmail,
-      courseTitle: approved.courseTitle,
-      amountRefunded: approved.amountRefunded,
-    })
-  );
-
+  logEmail(buildRefundApprovedEmail(approved));
   return { approved: approved.id };
 }
 
@@ -166,10 +174,14 @@ function RefundRequestCard({
             </p>
           </div>
           <Form method="post">
-            <input type="hidden" name="intent" value="approve" />
+            <input
+              type="hidden"
+              name="intent"
+              value={RefundResolutionIntent.Approve}
+            />
             <input type="hidden" name="refundRequestId" value={request.id} />
             <Button type="submit" disabled={isResolving}>
-              {submittingIntent === "approve"
+              {submittingIntent === RefundResolutionIntent.Approve
                 ? "Approving…"
                 : `Approve and refund ${formatPrice(request.refundableAmount)}`}
             </Button>
@@ -216,13 +228,22 @@ function RefundRequestCard({
                   {resolutionLabel(earlier.status)}
                   {earlier.amountRefunded !== null &&
                     ` (${formatPrice(earlier.amountRefunded)} refunded)`}
+                  {earlier.declineNote && (
+                    <p className="whitespace-pre-wrap text-muted-foreground">
+                      Note: {earlier.declineNote}
+                    </p>
+                  )}
                 </li>
               ))}
             </ul>
           )}
         </div>
         <Form method="post" className="space-y-2 border-t pt-4">
-          <input type="hidden" name="intent" value="decline" />
+          <input
+            type="hidden"
+            name="intent"
+            value={RefundResolutionIntent.Decline}
+          />
           <input type="hidden" name="refundRequestId" value={request.id} />
           <Label htmlFor={`decline-note-${request.id}`}>
             Decline with a note to the learner
@@ -236,7 +257,9 @@ function RefundRequestCard({
           />
           {noteError && <p className="text-sm text-destructive">{noteError}</p>}
           <Button type="submit" variant="outline" disabled={isResolving}>
-            {submittingIntent === "decline" ? "Declining…" : "Decline"}
+            {submittingIntent === RefundResolutionIntent.Decline
+              ? "Declining…"
+              : "Decline"}
           </Button>
         </Form>
       </CardContent>

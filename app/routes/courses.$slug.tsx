@@ -4,7 +4,8 @@ import { toast } from "sonner";
 import { z } from "zod";
 import type { Route } from "./+types/courses.$slug";
 import { getCurrentUserId } from "~/lib/session";
-import { getAccess, refundPausedMessage } from "~/lib/access.server";
+import { getAccess } from "~/lib/access.server";
+import { refundRequestPendingMessage } from "~/lib/refund-messages.server";
 import { getRefundEligibility } from "~/lib/refunds.server";
 import { getCourseRatingSummary } from "~/lib/course-ratings.server";
 import { db } from "~/db";
@@ -354,7 +355,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   const {
     userId: currentUserId,
     enrolled,
-    refundPending,
+    refundRequestPending,
   } = await getAccess(request, course.id);
 
   let progress = 0;
@@ -416,7 +417,9 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     ratingSummary,
     userRating,
     refundEligibility,
-    refundPausedMessage: refundPending ? refundPausedMessage() : null,
+    refundRequestPendingMessage: refundRequestPending
+      ? refundRequestPendingMessage()
+      : null,
   };
 }
 
@@ -518,7 +521,7 @@ export default function CourseDetail({ loaderData }: Route.ComponentProps) {
     ratingSummary,
     userRating,
     refundEligibility,
-    refundPausedMessage,
+    refundRequestPendingMessage,
   } = loaderData;
   const isInstructor = currentUserId === course.instructorId;
   const [searchParams, setSearchParams] = useSearchParams();
@@ -730,12 +733,12 @@ export default function CourseDetail({ loaderData }: Route.ComponentProps) {
                       style={{ width: `${progress}%` }}
                     />
                   </div>
-                  {refundPausedMessage ? (
+                  {refundRequestPendingMessage ? (
                     <p
                       role="status"
                       className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100"
                     >
-                      {refundPausedMessage}
+                      {refundRequestPendingMessage}
                     </p>
                   ) : (
                     course.modules.length > 0 &&
