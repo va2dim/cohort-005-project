@@ -1,19 +1,12 @@
 import { data } from "react-router";
 import { eq, and } from "drizzle-orm";
 import { db } from "~/db";
-import {
-  UserRole,
-  users,
-  courses,
-  enrollments,
-  purchases,
-  refundRequests,
-  RefundRequestStatus,
-} from "~/db/schema";
+import { UserRole, users, courses, enrollments, purchases } from "~/db/schema";
 import { getCurrentUserId } from "~/lib/session";
 import { resolveCountry } from "~/lib/country.server";
 import { checkPppAccess } from "~/lib/ppp";
 import { getSupportEmail } from "~/lib/support.server";
+import { hasPendingRefundRequest } from "~/lib/refunds.server";
 
 function getUserById(id: number) {
   return db.select().from(users).where(eq(users.id, id)).get();
@@ -42,21 +35,6 @@ function findPurchase(userId: number, courseId: number) {
     .select()
     .from(purchases)
     .where(and(eq(purchases.userId, userId), eq(purchases.courseId, courseId)))
-    .get();
-}
-
-function hasPendingRefundRequest(userId: number, courseId: number) {
-  return !!db
-    .select({ id: refundRequests.id })
-    .from(refundRequests)
-    .innerJoin(purchases, eq(purchases.id, refundRequests.purchaseId))
-    .where(
-      and(
-        eq(purchases.userId, userId),
-        eq(purchases.courseId, courseId),
-        eq(refundRequests.status, RefundRequestStatus.Pending)
-      )
-    )
     .get();
 }
 

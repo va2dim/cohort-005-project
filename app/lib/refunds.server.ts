@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, notExists, sql } from "drizzle-orm";
 import { db } from "~/db";
 import {
   coupons,
@@ -136,21 +136,17 @@ function getLatestPurchase(userId: number, courseId: number) {
     .get();
 }
 
-function getPendingRefundRequest(purchaseId: number) {
-  return db
-    .select({ id: refundRequests.id })
-    .from(refundRequests)
-    .where(
-      and(
-        eq(refundRequests.purchaseId, purchaseId),
-        eq(refundRequests.status, RefundRequestStatus.Pending)
-      )
-    )
-    .get();
-}
+// ─── Refund status ───
+// The one place that says whether a learner's purchase of a course has a
+// pending Refund Request or has been refunded. Access, eligibility and
+// instructor revenue all ask here.
 
-function hasBeenRefundedForCourse(userId: number, courseId: number) {
-  const refund = db
+function refundRequestForCourse(
+  userId: number,
+  courseId: number,
+  status: RefundRequestStatus
+) {
+  return db
     .select({ id: refundRequests.id })
     .from(refundRequests)
     .innerJoin(purchases, eq(refundRequests.purchaseId, purchases.id))
@@ -158,12 +154,50 @@ function hasBeenRefundedForCourse(userId: number, courseId: number) {
       and(
         eq(purchases.userId, userId),
         eq(purchases.courseId, courseId),
-        eq(refundRequests.status, RefundRequestStatus.Approved)
+        eq(refundRequests.status, status)
       )
     )
     .get();
+}
 
-  return refund !== undefined;
+/**
+ * A Refund Request on the learner's purchase of this course is waiting for an
+ * Admin. Access is frozen until it is resolved (ADR 0001).
+ */
+export function hasPendingRefundRequest(userId: number, courseId: number) {
+  return (
+    refundRequestForCourse(userId, courseId, RefundRequestStatus.Pending) !==
+    undefined
+  );
+}
+
+/**
+ * An approved Refund on any purchase of this course, earlier ones included.
+ * Declined requests do not count.
+ */
+export function hasBeenRefundedForCourse(userId: number, courseId: number) {
+  return (
+    refundRequestForCourse(userId, courseId, RefundRequestStatus.Approved) !==
+    undefined
+  );
+}
+
+/**
+ * SQL condition: the `purchases` row in the outer query has not been
+ * refunded. A pending or declined Refund Request does not count.
+ */
+export function purchaseNotRefunded() {
+  return notExists(
+    db
+      .select({ one: sql`1` })
+      .from(refundRequests)
+      .where(
+        and(
+          eq(refundRequests.purchaseId, purchases.id),
+          eq(refundRequests.status, RefundRequestStatus.Approved)
+        )
+      )
+  );
 }
 
 function getLessonIdsForCourse(courseId: number): number[] {
@@ -283,7 +317,7 @@ export function getRefundEligibility(
   const eligibility = assessRefundEligibility({
     purchasedAt: purchase.createdAt,
     amountPaid: purchase.amountPaid,
-    hasPendingRefundRequest: getPendingRefundRequest(purchase.id) !== undefined,
+    hasPendingRefundRequest: hasPendingRefundRequest(userId, courseId),
     hasBeenRefundedForCourse: hasBeenRefundedForCourse(userId, courseId),
     hasClaimedTeamSeat: hasClaimedTeamSeat(purchase.id),
     ...getCourseProgressFigures(userId, courseId),
