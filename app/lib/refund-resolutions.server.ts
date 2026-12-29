@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, lt } from "drizzle-orm";
+import { and, asc, desc, eq, lte, ne } from "drizzle-orm";
 import { data } from "react-router";
 import { db } from "~/db";
 import {
@@ -75,7 +75,12 @@ function resolvePendingRefundRequest<T>(
   });
 }
 
-function getEarlierRefundRequests(learnerId: number, before: string) {
+// Excludes the pending request by id, not by time: two requests can share a
+// requestedAt.
+function getEarlierRefundRequests(
+  learnerId: number,
+  pending: { id: number; requestedAt: string }
+) {
   return db
     .select({
       id: refundRequests.id,
@@ -91,10 +96,11 @@ function getEarlierRefundRequests(learnerId: number, before: string) {
     .where(
       and(
         eq(purchases.userId, learnerId),
-        lt(refundRequests.requestedAt, before)
+        ne(refundRequests.id, pending.id),
+        lte(refundRequests.requestedAt, pending.requestedAt)
       )
     )
-    .orderBy(desc(refundRequests.requestedAt))
+    .orderBy(desc(refundRequests.requestedAt), desc(refundRequests.id))
     .all();
 }
 
@@ -140,7 +146,7 @@ export function listPendingRefundRequests() {
     reason: row.reason,
     requestedAt: row.requestedAt,
     ...getCourseProgressFigures(row.learnerId, row.courseId),
-    earlierRequests: getEarlierRefundRequests(row.learnerId, row.requestedAt),
+    earlierRequests: getEarlierRefundRequests(row.learnerId, row),
   }));
 }
 

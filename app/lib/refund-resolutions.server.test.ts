@@ -380,4 +380,22 @@ describe("listPendingRefundRequests", () => {
     });
     expect(pending[1].earlierRequests).toEqual([]);
   });
+
+  it("keeps an earlier request made at the same moment as the pending one", () => {
+    const sameMoment = "2026-01-03T10:00:00.000Z";
+    const earlier = seedRefundRequest(seedPurchase(base.user.id).id, {
+      status: schema.RefundRequestStatus.Declined,
+      requestedAt: sameMoment,
+    });
+    const pending = seedRefundRequest(seedPurchase(base.user.id).id, {
+      requestedAt: sameMoment,
+    });
+
+    const [listed] = listPendingRefundRequests();
+
+    expect(listed.id).toBe(pending.id);
+    expect(listed.earlierRequests.map((request) => request.id)).toEqual([
+      earlier.id,
+    ]);
+  });
 });
