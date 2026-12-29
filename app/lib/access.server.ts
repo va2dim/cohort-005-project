@@ -203,20 +203,34 @@ export async function requireStaff(
 }
 
 /**
+ * Throws 401 when signed out, 403 with `message` unless the user has one of
+ * `roles`.
+ */
+async function requireRole(
+  request: Request,
+  roles: UserRole[],
+  message: string
+) {
+  const userId = await requireUserId(request);
+  const user = getUserById(userId);
+
+  if (!user || !roles.includes(user.role)) {
+    throw data(message, { status: 403 });
+  }
+
+  return { userId, user };
+}
+
+/**
  * Throws unless the user is an instructor or an admin, without tying them to a
  * particular course — for pages that span all of someone's courses.
  */
 export async function requireInstructorOrAdmin(request: Request) {
-  const userId = await requireUserId(request);
-  const user = getUserById(userId);
-
-  if (
-    !user ||
-    (user.role !== UserRole.Instructor && user.role !== UserRole.Admin)
-  ) {
-    throw data("Only instructors can access this page.", { status: 403 });
-  }
-
+  const { userId, user } = await requireRole(
+    request,
+    [UserRole.Instructor, UserRole.Admin],
+    "Only instructors can access this page."
+  );
   return { userId, user, isAdmin: user.role === UserRole.Admin };
 }
 
@@ -224,12 +238,5 @@ export async function requireInstructorOrAdmin(request: Request) {
  * Throws 401 when signed out, 403 unless the user is an admin.
  */
 export async function requireAdmin(request: Request) {
-  const userId = await requireUserId(request);
-  const user = getUserById(userId);
-
-  if (!user || user.role !== UserRole.Admin) {
-    throw data("Only admins can do that.", { status: 403 });
-  }
-
-  return { userId, user };
+  return requireRole(request, [UserRole.Admin], "Only admins can do that.");
 }
