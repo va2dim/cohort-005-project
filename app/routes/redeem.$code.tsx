@@ -4,6 +4,8 @@ import { toast } from "sonner";
 import { z } from "zod";
 import type { Route } from "./+types/redeem.$code";
 import { getCurrentUserId } from "~/lib/session";
+import { getAccess } from "~/lib/access.server";
+import { canClaimTeamSeat } from "~/lib/refunds.server";
 import { resolveCountry } from "~/lib/country.server";
 import { parseParams, parseFormData } from "~/lib/validation";
 import { Card, CardContent } from "~/components/ui/card";
@@ -12,7 +14,7 @@ import { Ticket, AlertCircle, CheckCircle2, Globe } from "lucide-react";
 import { data } from "react-router";
 import { db } from "~/db";
 import { purchases, coupons, courses, enrollments } from "~/db/schema";
-import { eq, and } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 
 function getCourseById(id: number) {
   return db.select().from(courses).where(eq(courses.id, id)).get();
@@ -22,27 +24,17 @@ function getCouponByCode(code: string) {
   return db.select().from(coupons).where(eq(coupons.code, code)).get();
 }
 
-function isUserEnrolled(userId: number, courseId: number) {
-  const existing = db
-    .select()
-    .from(enrollments)
-    .where(
-      and(eq(enrollments.userId, userId), eq(enrollments.courseId, courseId))
-    )
-    .get();
-
-  return !!existing;
-}
+const SEAT_UNAVAILABLE =
+  "This seat can no longer be claimed: the team purchase has been refunded or has a refund request pending.";
 
 type RedeemResult =
   | { ok: true; enrollment: typeof enrollments.$inferSelect }
   | { ok: false; error: string };
 
-function redeemCoupon(
-  code: string,
-  userId: number,
-  userCountry: string
-): RedeemResult {
+async function redeemCoupon(
+  request: Request,
+  code: string
+): Promise<RedeemResult> {
   const coupon = getCouponByCode(code);
   if (!coupon) {
     return { ok: false, error: "Coupon not found" };
@@ -52,18 +44,15 @@ function redeemCoupon(
     return { ok: false, error: "Coupon has already been redeemed" };
   }
 
-  const existingEnrollment = db
-    .select()
-    .from(enrollments)
-    .where(
-      and(
-        eq(enrollments.userId, userId),
-        eq(enrollments.courseId, coupon.courseId)
-      )
-    )
-    .get();
+  if (!canClaimTeamSeat(coupon.purchaseId)) {
+    return { ok: false, error: SEAT_UNAVAILABLE };
+  }
 
-  if (existingEnrollment) {
+  const { userId, enrolled } = await getAccess(request, coupon.courseId);
+  if (!userId) {
+    throw data("You must be logged in.", { status: 401 });
+  }
+  if (enrolled) {
     return { ok: false, error: "You are already enrolled in this course" };
   }
 
@@ -73,6 +62,7 @@ function redeemCoupon(
     .where(eq(purchases.id, coupon.purchaseId))
     .get();
 
+  const userCountry = (await resolveCountry(request)) ?? "";
   if (purchase?.country && purchase.country !== userCountry) {
     return {
       ok: false,
@@ -122,7 +112,10 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     throw data("Coupon not found.", { status: 404 });
   }
 
-  const currentUserId = await getCurrentUserId(request);
+  const { userId: currentUserId, enrolled: alreadyEnrolled } = await getAccess(
+    request,
+    coupon.courseId
+  );
   if (!currentUserId) {
     throw redirect(
       `/login?redirectTo=${encodeURIComponent(`/redeem/${code}`)}`
@@ -135,11 +128,12 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   }
 
   const alreadyRedeemed = coupon.redeemedByUserId !== null;
-  const alreadyEnrolled = isUserEnrolled(currentUserId, coupon.courseId);
+  const seatUnavailable =
+    !alreadyRedeemed && !canClaimTeamSeat(coupon.purchaseId);
 
   // Check country mismatch upfront so we can show a clear message
   let countryMismatch = false;
-  if (!alreadyRedeemed && !alreadyEnrolled) {
+  if (!alreadyRedeemed && !alreadyEnrolled && !seatUnavailable) {
     const userCountry = await resolveCountry(request);
     const purchase = db
       .select()
@@ -156,6 +150,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     code,
     alreadyRedeemed,
     alreadyEnrolled,
+    seatUnavailable,
     countryMismatch,
   };
 }
@@ -175,8 +170,7 @@ export async function action({ params, request }: Route.ActionArgs) {
     throw data("Invalid action.", { status: 400 });
   }
 
-  const userCountry = await resolveCountry(request);
-  const result = redeemCoupon(code, currentUserId, userCountry ?? "");
+  const result = await redeemCoupon(request, code);
 
   if (!result.ok) {
     return data({ error: result.error }, { status: 400 });
@@ -194,8 +188,14 @@ export default function Redeem({
   loaderData,
   actionData,
 }: Route.ComponentProps) {
-  const { course, code, alreadyRedeemed, alreadyEnrolled, countryMismatch } =
-    loaderData;
+  const {
+    course,
+    code,
+    alreadyRedeemed,
+    alreadyEnrolled,
+    seatUnavailable,
+    countryMismatch,
+  } = loaderData;
   const fetcher = useFetcher();
   const isSubmitting = fetcher.state !== "idle";
 
@@ -208,7 +208,11 @@ export default function Redeem({
   }, [fetcher.data, actionData]);
 
   // Determine which state to show
-  const canRedeem = !alreadyRedeemed && !alreadyEnrolled && !countryMismatch;
+  const canRedeem =
+    !alreadyRedeemed &&
+    !alreadyEnrolled &&
+    !seatUnavailable &&
+    !countryMismatch;
 
   return (
     <div className="mx-auto max-w-2xl p-6 lg:p-8">
@@ -240,6 +244,20 @@ export default function Redeem({
               <p className="mt-2 text-sm text-muted-foreground">
                 Someone has already claimed this seat. Please ask the person who
                 shared this link for a new coupon.
+              </p>
+            </div>
+          ) : seatUnavailable ? (
+            <div className="rounded-lg bg-destructive/10 p-4">
+              <div className="flex items-center justify-center gap-2 text-destructive">
+                <AlertCircle className="size-5" />
+                <span className="font-medium">
+                  This seat is no longer available
+                </span>
+              </div>
+              <p className="mt-2 text-sm text-muted-foreground">
+                The team purchase behind this coupon has been refunded or has a
+                refund request pending. Please ask the person who shared this
+                link.
               </p>
             </div>
           ) : alreadyEnrolled ? (

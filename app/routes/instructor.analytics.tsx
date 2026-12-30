@@ -38,6 +38,8 @@ import {
 } from "~/db/schema";
 import { splitRevenue, type AnalyticsRange } from "~/lib/analytics";
 import { getDiscountForCountry } from "~/lib/ppp";
+import { ratedByEnrolledLearner } from "~/lib/course-ratings.server";
+import { purchaseNotRefunded } from "~/lib/refunds.server";
 import {
   ANALYTICS_RANGES,
   PLATFORM_FEE_PERCENT,
@@ -217,8 +219,12 @@ function scopeOn(
   return conditions.length > 0 ? and(...conditions) : undefined;
 }
 
+/** Purchases that count as revenue: in scope, in range, not refunded. */
 function purchaseScope(instructorId: number | null, range: AnalyticsRange) {
-  return scopeOn(purchases.createdAt, instructorId, range);
+  return and(
+    scopeOn(purchases.createdAt, instructorId, range),
+    purchaseNotRefunded()
+  );
 }
 
 function sinceRange(dateColumn: SQLiteColumn, range: AnalyticsRange) {
@@ -263,7 +269,8 @@ function getStudentRevenue(
       and(
         inArray(purchases.userId, studentIds),
         notExists(mintedSeats),
-        ownedBy(instructorId)
+        ownedBy(instructorId),
+        purchaseNotRefunded()
       )
     )
     .groupBy(purchases.userId)
@@ -287,7 +294,11 @@ function getStudentRevenue(
     .innerJoin(courses, eq(purchases.courseId, courses.id))
     .innerJoin(seatCounts, eq(seatCounts.purchaseId, coupons.purchaseId))
     .where(
-      and(inArray(coupons.redeemedByUserId, studentIds), ownedBy(instructorId))
+      and(
+        inArray(coupons.redeemedByUserId, studentIds),
+        ownedBy(instructorId),
+        purchaseNotRefunded()
+      )
     )
     .groupBy(coupons.redeemedByUserId)
     .all();
@@ -392,7 +403,12 @@ function getRatingSummary(
     })
     .from(courseRatings)
     .innerJoin(courses, eq(courseRatings.courseId, courses.id))
-    .where(scopeOn(courseRatings.createdAt, instructorId, range))
+    .where(
+      and(
+        scopeOn(courseRatings.createdAt, instructorId, range),
+        ratedByEnrolledLearner()
+      )
+    )
     .get();
 
   if (!row || row.count === 0 || row.average === null) {
@@ -743,7 +759,8 @@ function getCourseRevenueByCountry(
     .where(
       and(
         eq(purchases.courseId, courseId),
-        sinceRange(purchases.createdAt, range)
+        sinceRange(purchases.createdAt, range),
+        purchaseNotRefunded()
       )
     )
     .groupBy(purchases.country)
